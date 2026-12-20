@@ -25,7 +25,9 @@ use anyhow::{Context, Result, anyhow, ensure};
 use async_compat::{Compat, CompatExt};
 #[cfg(feature = "bevy")]
 use bevy::prelude::*;
-use bevy::reflect::{DynamicStruct, FromReflect};
+// Bevy's prelude exports its own `ContextExt`; shadow it so `.context()` is anyhow's.
+use anyhow::Context as ContextExt;
+use bevy::reflect::{structs::DynamicStruct, FromReflect};
 #[cfg(feature = "bevy")]
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use common::prelude::*;
@@ -2083,7 +2085,7 @@ impl AgentWorker {
                                         asset_id: asset_id,
                                         text: speech_text.clone(),
                                     }
-                                    .clone_dynamic(),
+                                    .to_dynamic_struct().expect(flux::prelude::REFLECT_CLONE_FAILED),
                                 )))
                                 .await;
                         } else if let Some(ev) = SingEvent::from_reflect(&user_ev.ev) {

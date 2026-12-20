@@ -6,7 +6,7 @@ use ragent_core::prelude;
 
 use bevy::{
     prelude::*,
-    reflect::{DynamicStruct, ReflectMut, ReflectRef, TypeInfo, Typed},
+    reflect::{structs::DynamicStruct, ReflectMut, ReflectRef, TypeInfo, Typed},
 };
 use bytes::Bytes;
 use serde::*;
@@ -204,13 +204,13 @@ fn camel_to_snake(s: &str) -> String {
     result
 }
 
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Speaks text using the provided voice name and emotion
 pub struct SpeakEventArgs {
     pub text: String,
 }
 
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Speaks text using the provided voice name and emotion
 pub struct VoiceEventArgs {
     pub voice_name: String,
@@ -219,48 +219,48 @@ pub struct VoiceEventArgs {
 }
 
 /*
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Represents a non-action--used instead of any other actions if it is most appropriate to wait for further outside input before responding. ONLY use this if explicitly waiting for input from a player.
 pub struct WaitEventArgs {
 }
 
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Plays a sound with the provided name
 pub struct SoundEventArgs {
     pub name: String
 }
 
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Sends a message including the provided text
 pub struct MessageEventArgs {
     pub text: String
 }
 
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Conveys the provided emotion
 pub struct EmoteEventArgs {
     pub emotion: String
 }
 
-#[derive(Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
+#[derive(Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
 /// Includes an audio asset associated with a speak event
 pub struct SpeakResultEventArgs {
     pub asset_id: Uuid
 }
 
-#[derive(Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
+#[derive(Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
 /// Includes an audio asset associated with a speak event
 pub struct SpeakBytesEventArgs {
     pub bytes: Vec<u8>
 }
 
-#[derive(Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
+#[derive(Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
 /// Presents an image based on a description.
 pub struct ImageEventArgs {
     pub description: String
 }
 
-#[derive(Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
+#[derive(Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented, Task)]
 /// Includes an image asset associated with an image event
 pub struct ImageResultEventArgs {
     pub asset_id: Uuid
@@ -277,7 +277,7 @@ pub const IMAGE_RESPONSE: &str = "image_response";
 pub const TEXT_ARG: &str = "text";
 
 
-#[derive(Task, Default, Event, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
+#[derive(Task, Default, Event, Message, Reflect, Debug, Clone, Serialize, Deserialize, Documented)]
 /// Plays music in the provided genre. Use this action to play any music.
 pub struct MusicEventArgs {
     pub genre: String

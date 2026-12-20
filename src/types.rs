@@ -3,7 +3,7 @@ use std::path::PathBuf;
 #[cfg(feature = "bevy")]
 use bevy::prelude::*;
 #[cfg(feature = "bevy_reflect")]
-use bevy_reflect::{DynamicStruct, prelude::*};
+use bevy_reflect::{structs::DynamicStruct, prelude::*};
 use flux::prelude::*;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
@@ -13,7 +13,7 @@ use smart_clone::SmartClone;
 
 /// This is a placeholder comment.
 #[derive(Reflect, Reactive, documented::Documented, SmartClone)]
-#[cfg_attr(feature = "bevy", derive(Event, Component))]
+#[cfg_attr(feature = "bevy", derive(Event, Message, Component))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Default, Debug)]
@@ -21,7 +21,7 @@ pub struct UserEvent {
     pub user_id: Option<Id>,
     pub space_id: Id,
     pub context_id: Option<Id>,
-    #[clone(clone_with = "DynamicStruct::to_dynamic_struct")]
+    #[clone(clone_with = "flux::prelude::clone_dynamic_struct")]
     #[serde(with = "history_payload")]
     pub ev: DynamicStruct,
 }
@@ -135,7 +135,7 @@ pub mod history_payload {
         #[test]
         fn known_history_round_trips_and_rejects_malformed_fields() {
             let event = SpeakEvent { text: "preserved speech".into() };
-            let envelope = encode(&event.to_dynamic_struct()).unwrap();
+            let envelope = encode(&event.to_dynamic_struct().expect(flux::prelude::REFLECT_CLONE_FAILED)).unwrap();
             let type_path = envelope.type_path.clone();
             let restored = decode(envelope).unwrap();
             assert_eq!(restored.field("text").unwrap().try_downcast_ref::<String>().unwrap(), "preserved speech");
@@ -150,7 +150,7 @@ pub mod history_payload {
         #[test]
         fn known_history_preserves_unknown_fields() {
             let event = SpeakEvent { text: "speech".into() };
-            let mut envelope = encode(&event.to_dynamic_struct()).unwrap();
+            let mut envelope = encode(&event.to_dynamic_struct().expect(flux::prelude::REFLECT_CLONE_FAILED)).unwrap();
             envelope.payload_json = r#"{"text":"speech","retired_field":{"value":42}}"#.into();
             let restored = decode(envelope).unwrap();
             assert!(restored.get_represented_struct_info().is_none());
@@ -208,7 +208,7 @@ pub mod history_payload {
 
 /// This is a placeholder comment.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -219,7 +219,7 @@ pub struct SpeakBytesEvent {
 
 /// / Speaks text using the provided voice name and emotion. The text may be a single sentence or multiple sentences.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -228,7 +228,7 @@ pub struct SpeakEvent {
 }
 /// / Sets the current emotion of the agent. Call this function prior to speaking if the tone of the agent's voice should be different than the last emotion of the agent.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -237,7 +237,7 @@ pub struct EmoteEvent {
 }
 /// / Sings a song with the name provided. Must be one of the songs specified as available, if any.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -292,21 +292,21 @@ pub fn get_sing_event_prompt(agent_id: &Id) -> String {
 
 /// Puts the agent to sleep. Call this function if a user requests the agent to be turned off.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
 pub struct SleepEvent {}
 /// Awakes the agent from sleep. Call this function if a user requests the agent to be turned on after being turned off. The user should specifically say the agent's name for this to be called.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
 pub struct WakeEvent {}
 /// This represents a general system message sent to an agent. An agent will receive system messages if there is some general information it needs to be made aware of.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -315,14 +315,14 @@ pub struct SystemEvent {
 }
 /// This represents no response in a conversation. Call this function if no function should be called. Used instead of any other functions if it is most appropriate to wait for further outside input instead of responding. ONLY use this if explicitly waiting for input from a player.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
 pub struct WaitEvent {}
 /// This is a placeholder comment.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -331,7 +331,7 @@ pub struct ImageBytesEvent {
 }
 /// This is a placeholder comment.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
@@ -341,21 +341,21 @@ pub struct SpeakResultEvent {
 }
 /// This is a placeholder comment.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
 pub struct UserJoinedEvent {}
 /// This is a placeholder comment.
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]
 pub struct UserLeftEvent {}
 /// This action resets the device the agent is running on. Only use this action if prompted to!
 #[derive(Reflect, Reactive, ragent_derive::Task, documented::Documented)]
-#[cfg_attr(feature = "bevy", derive(Event))]
+#[cfg_attr(feature = "bevy", derive(Event, Message))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, Debug)]

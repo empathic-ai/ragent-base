@@ -1,4 +1,4 @@
-use bevy::reflect::{DynamicStruct, Enum, EnumInfo, ReflectRef, Typed};
+use bevy::reflect::{structs::DynamicStruct, enums::Enum, enums::EnumInfo, ReflectRef, Typed};
 use serde_json::Value;
 //use gloo_console as console;
 //use common::prelude::*;

@@ -31,11 +31,11 @@ use bevy::prelude::FromReflect;
 #[cfg(feature = "bevy")]
 use bevy::prelude::*;
 #[cfg(feature = "bevy")]
-use bevy::reflect::{DynamicEnum, DynamicTuple, DynamicTupleStruct, TypeData};
+use bevy::reflect::{enums::DynamicEnum, tuple::DynamicTuple, tuple_struct::DynamicTupleStruct, TypeData};
 #[cfg(feature = "bevy")]
 use bevy::reflect::{
-    DynamicStruct, DynamicTypePath, DynamicVariant, Enum, Reflect, ReflectFromReflect, ReflectRef,
-    TypeInfo, TypePath, TypeRegistration, TypeRegistry, Typed, VariantInfo,
+    structs::DynamicStruct, DynamicTypePath, enums::DynamicVariant, enums::Enum, Reflect, ReflectFromReflect, ReflectRef,
+    TypeInfo, TypePath, TypeRegistration, TypeRegistry, Typed, enums::VariantInfo,
 };
 
 #[cfg(feature = "bevy")]
@@ -117,7 +117,7 @@ impl UserEvent {
             user_id: Some(user_id),
             space_id: space_id,
             context_id: None,
-            ev: ev.to_dynamic_struct(),
+            ev: ev.to_dynamic_struct().expect(flux::prelude::REFLECT_CLONE_FAILED),
         }
     }
 
@@ -164,7 +164,7 @@ impl UserEvent {
 
         // This closely resembles Self.get_event_name(), since we're getting a variant struct type
         //if let Some(event_type) = self.ev.as_ref() {
-        for field in self.ev.iter_fields() {
+        for (_, field) in self.ev.iter_fields() {
             //.reflect_ref() {
             //if let Some(variant) = enum_ref.field_at(0) {
             //if let ReflectRef::Struct(args) = variant.reflect_ref() {

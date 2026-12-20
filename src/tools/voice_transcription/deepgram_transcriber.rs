@@ -34,6 +34,8 @@ use rust_decimal::prelude::*;
 use tokio::sync::broadcast::{self, Receiver, Sender};
 
 use bevy::prelude::*;
+// Bevy's prelude exports its own `ContextExt`; shadow it so `.context()` is anyhow's.
+use anyhow::Context as ContextExt;
 use common::prelude::*;
 
 pub struct DeepgramTranscriber {
