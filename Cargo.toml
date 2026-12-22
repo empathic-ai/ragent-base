@@ -22,7 +22,7 @@ sherpa = ["dep:sherpa-onnx", "tokio"]
 llama-cpp = ["dep:llama-cpp-2", "tokio"]
 llama-cpp-android = ["llama-cpp", "llama-cpp-2/android-shared-stdcxx"]
 llama-cpp-metal = ["llama-cpp", "llama-cpp-2/metal"]
-anthropic = ["dep:anthropic"]
+anthropic = []
 dynamic_linking = ["bevy?/dynamic_linking", "flux/dynamic_linking", "ragent_core/dynamic_linking"]
 tonic = ["dep:tonic", "prost", "dep:tonic-build"]
 tokio = ["dep:tokio", "tokio-tungstenite"]
@@ -101,7 +101,6 @@ sha2 = { version = "0.10", optional = true }
 polyvoice = { version = "=0.19.0", default-features = false, features = ["embedder-native"], optional = true }
 openai-api-rs = { git = "https://github.com/Catchawink/openai-api-rs.git", optional = true }
 deepgram = { git = "https://github.com/empathic-ai/deepgram-rust-sdk.git", optional = true }
-anthropic = { git = "https://github.com/AbdelStark/anthropic-rs.git", default-features = false, optional = true }
 tokio-tungstenite = { version = "0.24.0", optional = true }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_arch = "xtensa")))'.dependencies]
