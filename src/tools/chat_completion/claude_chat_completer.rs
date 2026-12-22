@@ -76,7 +76,7 @@ impl ClaudeChatCompleter {
             ))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
-            .header("anthropic-beta", "server-side-fallback-2026-07-01")
+            .headers(fallback_header(&self.model))
             .json(&body)
             .send()
             .await
@@ -130,8 +130,11 @@ impl ClaudeChatCompleter {
         let mut body = json!({
             "model": self.model, "max_tokens": self.max_tokens,
             "messages": messages,
-            "thinking": {"type":"adaptive"}, "fallbacks":"default"
+            "thinking": {"type":"adaptive"}
         });
+        if supports_fallbacks(&self.model) {
+            body["fallbacks"] = json!("default");
+        }
         if !system.is_empty() {
             body["system"] = json!(system.join("\n"));
         }
@@ -143,6 +146,21 @@ impl ClaudeChatCompleter {
         }
         body
     }
+}
+
+/// Models that accept server-side refusal fallbacks (Haiku does not).
+fn supports_fallbacks(model: &str) -> bool {
+    ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"]
+        .iter()
+        .any(|m| model == *m)
+}
+
+fn fallback_header(model: &str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if supports_fallbacks(model) {
+        headers.insert("anthropic-beta", reqwest::header::HeaderValue::from_static("server-side-fallback-2026-07-01"));
+    }
+    headers
 }
 
 fn text_messages(messages: Vec<ChatCompletionMessage>) -> Result<Vec<(MessageRole, String)>> {
@@ -221,9 +239,15 @@ mod tests {
             json!({
                 "model":"model","max_tokens":1234,"system":"first\nsecond",
                 "messages":[{"role":"user","content":"a\nb"},{"role":"assistant","content":"c\nd"},{"role":"user","content":"e"}],
-                "thinking":{"type":"adaptive"},"fallbacks":"default"
+                "thinking":{"type":"adaptive"}
             })
         );
+        let opus = ClaudeChatCompleter::new("key", "claude-opus-5-5").request_body(vec![(MessageRole::user, "a".into())]);
+        assert_eq!(opus["fallbacks"], "default");
+        assert!(!fallback_header("claude-opus-5-5").is_empty());
+        let haiku = ClaudeChatCompleter::new("key", "claude-haiku-5-5").request_body(vec![(MessageRole::user, "a".into())]);
+        assert!(haiku.get("fallbacks").is_none());
+        assert!(fallback_header("claude-haiku-5-5").is_empty());
         let schema = json!({"type":"object"});
         let body = client
             .with_output_schema(schema.clone())
