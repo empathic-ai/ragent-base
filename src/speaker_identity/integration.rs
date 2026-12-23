@@ -155,11 +155,7 @@ impl TranscriberWorker {
                 }
                 usage.report(
                     "deepgram",
-                    response
-                        .estimated_cost
-                        .to_string()
-                        .parse()
-                        .unwrap_or_default(),
+                    ragent_core::money::MicroUsd::charge(response.estimated_cost),
                     response.usage_quantity,
                     response.usage_unit.clone(),
                 );

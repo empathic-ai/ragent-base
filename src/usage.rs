@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use flux::prelude::Id;
+use ragent_core::money::MicroUsd;
 
 #[derive(Clone, Debug)]
 pub enum UsageSource {
@@ -14,7 +15,7 @@ pub enum UsageSource {
 pub struct UsageReport {
     pub source: UsageSource,
     pub provider: String,
-    pub cost: f32,
+    pub cost: MicroUsd,
     pub quantity: f32,
     pub unit: String,
 }
@@ -50,11 +51,11 @@ impl UsageReporter {
     pub fn report(
         &self,
         provider: impl Into<String>,
-        cost: f32,
+        cost: MicroUsd,
         quantity: f32,
         unit: impl Into<String>,
     ) {
-        if cost <= 0.0 {
+        if cost.is_zero() {
             return;
         }
 
@@ -92,14 +93,14 @@ impl UsageReporter {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UsageSnapshot {
-    pub used: f32,
-    pub limit: Option<f32>,
+    pub used: MicroUsd,
+    pub limit: Option<MicroUsd>,
 }
 
 #[derive(Debug, Default)]
 struct UsageBudgetState {
-    used: f32,
-    limit: Option<f32>,
+    used: MicroUsd,
+    limit: Option<MicroUsd>,
 }
 
 /// Shared, in-memory admission gate for all workers billed to one owner.
@@ -109,7 +110,7 @@ pub struct UsageBudget {
 }
 
 impl UsageBudget {
-    pub fn new(used: f32, limit: Option<f32>) -> Self {
+    pub fn new(used: MicroUsd, limit: Option<MicroUsd>) -> Self {
         Self {
             state: Arc::new(Mutex::new(UsageBudgetState { used, limit })),
         }
@@ -120,15 +121,15 @@ impl UsageBudget {
         state.limit.is_none_or(|limit| state.used < limit)
     }
 
-    pub fn record(&self, cost: f32) {
-        if cost <= 0.0 {
+    pub fn record(&self, cost: MicroUsd) {
+        if cost.is_zero() {
             return;
         }
         let mut state = self.state.lock().expect("usage budget lock poisoned");
         state.used += cost;
     }
 
-    pub fn set_limit(&self, used: f32, limit: Option<f32>) {
+    pub fn set_limit(&self, used: MicroUsd, limit: Option<MicroUsd>) {
         let mut state = self.state.lock().expect("usage budget lock poisoned");
         state.used = used;
         state.limit = limit;
@@ -149,20 +150,24 @@ impl UsageBudget {
 
 #[cfg(test)]
 mod tests {
-    use super::UsageBudget;
+    use super::*;
+
+    fn usd(value: f64) -> MicroUsd {
+        MicroUsd::from_usd(value)
+    }
 
     #[test]
     fn shared_budget_blocks_and_reopens() {
-        let first = UsageBudget::new(0.0, Some(1.0));
+        let first = UsageBudget::new(usd(0.0), Some(usd(1.0)));
         let second = first.clone();
 
-        first.record(0.75);
+        first.record(usd(0.75));
         assert!(second.is_available());
 
-        second.record(0.25);
+        second.record(usd(0.25));
         assert!(!first.is_available());
 
-        first.set_limit(1.0, Some(2.0));
+        first.set_limit(usd(1.0), Some(usd(2.0)));
         assert!(second.is_available());
     }
 }

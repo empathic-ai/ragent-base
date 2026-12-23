@@ -208,7 +208,7 @@ impl TranscriberWorker {
                         }
                         _usage.report(
                             "deepgram",
-                            ev.estimated_cost.to_string().parse().unwrap_or_default(),
+                            MicroUsd::charge(ev.estimated_cost),
                             ev.usage_quantity,
                             ev.usage_unit.clone(),
                         );
@@ -421,7 +421,7 @@ impl ChatCompletionResponseWorker {
                     chunk_count += 1;
                     self.usage.report(
                         "openai",
-                        x.estimated_cost.to_string().parse().unwrap_or_default(),
+                        MicroUsd::charge(x.estimated_cost),
                         x.usage_quantity,
                         x.usage_unit.clone(),
                     );
@@ -1012,7 +1012,7 @@ mod tests {
         let owner_id = Id::new();
         let usage = UsageReporter::new(
             sender,
-            UsageBudget::new(0.0, Some(1.0)),
+            UsageBudget::new(MicroUsd::ZERO, Some(MicroUsd::from_usd(1.0))),
             UsageSource::Owner { owner_id },
         );
         let run = |completer: Box<dyn ChatCompleter>| {
@@ -1026,12 +1026,12 @@ mod tests {
         };
         let reply = run(Box::new(SchemaCompleter(None))).await.unwrap();
         assert_eq!((reply.text.as_str(), reply.model.as_str()), ("{}", "served"));
-        assert_eq!(reports.try_recv().unwrap().cost, 0.75);
+        assert_eq!(reports.try_recv().unwrap().cost, MicroUsd::from_usd(0.75));
         // A completer without schema support fails before any call.
         assert!(run(Box::new(EmptyChatCompleter)).await.is_err());
         assert!(run(Box::new(SchemaCompleter(None))).await.is_ok());
         assert!(run(Box::new(SchemaCompleter(None))).await.is_err());
-        assert_eq!(usage.budget().snapshot().used, 1.5);
+        assert_eq!(usage.budget().snapshot().used, MicroUsd::from_usd(1.5));
     }
 
     #[async_trait::async_trait]
@@ -1523,7 +1523,7 @@ impl AgentWorker {
             let response = result?;
             usage.report(
                 response.model.clone(),
-                response.estimated_cost.to_string().parse().unwrap_or_default(),
+                MicroUsd::charge(response.estimated_cost),
                 response.usage_quantity,
                 response.usage_unit,
             );
@@ -1846,7 +1846,7 @@ impl AgentWorker {
                         if !cancelled {
                             match stream.completion.await {
                                 Ok(Ok(result)) => {
-                                    _state.lock().await.usage.report("local", result.cost.to_string().parse().unwrap_or_default(), result.usage_quantity, result.usage_unit);
+                                    _state.lock().await.usage.report("local", MicroUsd::charge(result.cost), result.usage_quantity, result.usage_unit);
                                 }
                                 Ok(Err(error)) => tracing::warn!(%error, "Streaming speech synthesis failed"),
                                 Err(error) => tracing::warn!(%error, "Streaming speech worker stopped"),
@@ -2159,7 +2159,7 @@ impl AgentWorker {
 
                                 usage.report(
                                     "elevenlabs",
-                                    result.cost.to_string().parse().unwrap_or_default(),
+                                    MicroUsd::charge(result.cost),
                                     result.usage_quantity,
                                     result.usage_unit.clone(),
                                 );
