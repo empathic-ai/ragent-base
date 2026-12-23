@@ -6,6 +6,8 @@ use flux::prelude::Id;
 pub enum UsageSource {
     Agent { agent_id: Id },
     Space { space_id: Id },
+    /// Work done directly for a person, outside any agent or space.
+    Owner { owner_id: Id },
 }
 
 #[derive(Clone, Debug)]

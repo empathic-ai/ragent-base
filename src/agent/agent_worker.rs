@@ -86,6 +86,14 @@ struct ParsedAgentTaskCall {
     arguments: Vec<String>,
 }
 
+/// The reply to [`AgentWorker::run_structured`].
+#[derive(Debug, Default)]
+pub struct StructuredReply {
+    pub text: String,
+    /// The model that answered, which may be a fallback. Empty if not reported.
+    pub model: String,
+}
+
 /// Result returned by an isolated task executor.
 pub enum AgentTaskResult {
     /// Send this text back to the model as the result of the task call.
@@ -967,6 +975,65 @@ mod tests {
     #[derive(Clone)]
     struct EmptyChatCompleter;
 
+    #[derive(Clone)]
+    struct SchemaCompleter(Option<serde_json::Value>);
+
+    #[async_trait::async_trait]
+    impl ChatCompleter for SchemaCompleter {
+        async fn get_response(
+            &mut self,
+            messages: Vec<ChatCompletionMessage>,
+            task_configs: Vec<TaskConfig>,
+        ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatCompletionResponse>> + Send>>> {
+            assert_eq!(self.0, Some(serde_json::json!({"type":"object"})));
+            assert_eq!(messages[0].content, Content::Text("Design a home".into()));
+            assert_eq!(messages[1].content, Content::Text("More art".into()));
+            assert!(task_configs.is_empty());
+            Ok(Box::pin(stream::iter([
+                Ok(ChatCompletionResponse {
+                    completion: "{}".into(),
+                    model: "served".into(),
+                    estimated_cost: rust_decimal::Decimal::new(75, 2),
+                    ..Default::default()
+                }),
+            ])))
+        }
+
+        fn set_output_schema(&mut self, schema: serde_json::Value) -> Result<()> {
+            self.0 = Some(schema);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn structured_reply_charges_the_budget() {
+        let config = AgentConfig { description: "Design a home".into(), ..Default::default() };
+        let (sender, reports) = async_channel::unbounded();
+        let owner_id = Id::new();
+        let usage = UsageReporter::new(
+            sender,
+            UsageBudget::new(0.0, Some(1.0)),
+            UsageSource::Owner { owner_id },
+        );
+        let run = |completer: Box<dyn ChatCompleter>| {
+            AgentWorker::run_structured(
+                config.clone(),
+                "More art".into(),
+                serde_json::json!({"type":"object"}),
+                completer,
+                &usage,
+            )
+        };
+        let reply = run(Box::new(SchemaCompleter(None))).await.unwrap();
+        assert_eq!((reply.text.as_str(), reply.model.as_str()), ("{}", "served"));
+        assert_eq!(reports.try_recv().unwrap().cost, 0.75);
+        // A completer without schema support fails before any call.
+        assert!(run(Box::new(EmptyChatCompleter)).await.is_err());
+        assert!(run(Box::new(SchemaCompleter(None))).await.is_ok());
+        assert!(run(Box::new(SchemaCompleter(None))).await.is_err());
+        assert_eq!(usage.budget().snapshot().used, 1.5);
+    }
+
     #[async_trait::async_trait]
     impl ChatCompleter for EmptyChatCompleter {
         async fn get_response(
@@ -1368,6 +1435,7 @@ impl AgentWorker {
     /// the supplied `AgentConfig` still controls the task prompt sent to the
     /// chat completer, while the caller owns execution of each emitted task.
     /// The live `AgentWorker::new` path is deliberately unchanged.
+    /// For one reply in a fixed JSON shape, use [`Self::run_structured`].
     pub async fn run_isolated<F, Fut>(
         config: AgentConfig,
         initial_prompt: String,
@@ -1381,20 +1449,7 @@ impl AgentWorker {
         const MAX_ROUNDS: usize = 8;
 
         let task_configs: Vec<TaskConfig> = config.task_configs_by_name.values().cloned().collect();
-        let mut messages = vec![
-            ChatCompletionMessage {
-                role: MessageRole::system,
-                content: Content::Text(config.description.clone()),
-                name: None,
-                function_call: None,
-            },
-            ChatCompletionMessage {
-                role: MessageRole::user,
-                content: Content::Text(initial_prompt),
-                name: None,
-                function_call: None,
-            },
-        ];
+        let mut messages = Self::isolated_messages(&config, initial_prompt);
 
         for _ in 0..MAX_ROUNDS {
             let mut stream = chat_completer
@@ -1444,6 +1499,55 @@ impl AgentWorker {
         }
 
         Err(anyhow!("The isolated agent exceeded its task-call limit"))
+    }
+
+    /// Ask once for a reply matching a JSON schema, without tasks or the live
+    /// Bevy/voice worker pipeline.
+    ///
+    /// Costs go to `usage`, including those of a reply that then fails. The
+    /// caller still has to check the reply's contents.
+    pub async fn run_structured(
+        config: AgentConfig,
+        prompt: String,
+        schema: serde_json::Value,
+        mut chat_completer: Box<dyn ChatCompleter>,
+        usage: &UsageReporter,
+    ) -> Result<StructuredReply> {
+        ensure!(usage.is_available(), "The usage budget is used up");
+        chat_completer.set_output_schema(schema)?;
+        let mut stream = chat_completer
+            .get_response(Self::isolated_messages(&config, prompt), Vec::new())
+            .await?;
+        let mut reply = StructuredReply::default();
+        while let Some(result) = stream.next().await {
+            let response = result?;
+            usage.report(
+                response.model.clone(),
+                response.estimated_cost.to_string().parse().unwrap_or_default(),
+                response.usage_quantity,
+                response.usage_unit,
+            );
+            reply.text.push_str(&response.completion);
+            if !response.model.is_empty() {
+                reply.model = response.model;
+            }
+        }
+        Ok(reply)
+    }
+
+    fn isolated_messages(config: &AgentConfig, prompt: String) -> Vec<ChatCompletionMessage> {
+        [
+            (MessageRole::system, config.description.clone()),
+            (MessageRole::user, prompt),
+        ]
+        .into_iter()
+        .map(|(role, text)| ChatCompletionMessage {
+            role,
+            content: Content::Text(text),
+            name: None,
+            function_call: None,
+        })
+        .collect()
     }
 
     fn parse_isolated_task_calls(response: &str) -> Result<Vec<ParsedAgentTaskCall>> {

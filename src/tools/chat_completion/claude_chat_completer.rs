@@ -3,6 +3,7 @@ use crate::prelude::TaskConfig;
 use anyhow::{Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use futures_util::{Stream, stream};
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::{env, pin::Pin};
 
@@ -58,11 +59,7 @@ impl ClaudeChatCompleter {
         self
     }
 
-    /// Also expose the model that served the request, which may be a fallback.
-    pub async fn complete_with_model(
-        &self,
-        messages: Vec<ChatCompletionMessage>,
-    ) -> Result<(ChatCompletionResponse, String)> {
+    async fn send(&self, messages: Vec<ChatCompletionMessage>) -> Result<(u16, Value)> {
         let body = self.request_body(text_messages(messages)?);
         // Never forward the API key across redirects.
         let client = reqwest::Client::builder()
@@ -90,17 +87,7 @@ impl ClaudeChatCompleter {
         } else {
             Value::Null
         };
-        let (completion, tokens) = parse_reply(status.as_u16(), &reply)?;
-        let model = reply["model"].as_str().unwrap_or_default().to_owned();
-        Ok((
-            ChatCompletionResponse {
-                completion,
-                usage_quantity: tokens as f32,
-                usage_unit: "tokens".into(),
-                ..Default::default()
-            },
-            model,
-        ))
+        Ok((status.as_u16(), reply))
     }
 
     fn request_body(&self, messages: Vec<(MessageRole, String)>) -> Value {
@@ -173,7 +160,63 @@ fn text_messages(messages: Vec<ChatCompletionMessage>) -> Result<Vec<(MessageRol
         .collect()
 }
 
-fn parse_reply(status: u16, body: &Value) -> Result<(String, u64)> {
+/// US cents per million input and output tokens.
+fn prices(model: &str) -> (i64, i64) {
+    // The API may answer with a dated ID, such as claude-haiku-4-5-20251001.
+    let model = match model.rsplit_once('-') {
+        Some((name, date)) if date.len() == 8 && date.parse::<u32>().is_ok() => name,
+        _ => model,
+    };
+    match model {
+        "claude-haiku-5-5" => (10, 50),
+        "claude-haiku-4-5" => (100, 500),
+        "claude-sonnet-5-5" | "claude-sonnet-5" => (200, 1000),
+        "claude-sonnet-4-6" => (300, 1500),
+        "claude-opus-5-5" => (400, 2000),
+        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => (500, 2500),
+        "claude-fable-5-2" => (800, 4000),
+        // Charge an unlisted model at the highest rate, so it can't run free.
+        _ => (1000, 5000),
+    }
+}
+
+/// Tokens used and their cost, which is due even for a refused or cut-off reply.
+fn usage(body: &Value) -> (u64, Decimal) {
+    let count = |name: &str| body["usage"][name].as_u64().unwrap_or_default();
+    // Requests don't use prompt caching, so count any cached input at full price.
+    let input = count("input_tokens")
+        .saturating_add(count("cache_creation_input_tokens"))
+        .saturating_add(count("cache_read_input_tokens"));
+    let output = count("output_tokens");
+    let (mut input_price, mut output_price) = prices(body["model"].as_str().unwrap_or_default());
+    if body["model"] == "claude-haiku-5-5" && input > 100_000 {
+        (input_price, output_price) = (50, 250);
+    }
+    let cost = (Decimal::from(input) * Decimal::from(input_price)
+        + Decimal::from(output) * Decimal::from(output_price))
+        / Decimal::from(100_000_000);
+    (input.saturating_add(output), cost)
+}
+
+/// The cost comes first, so callers record it before they see an error.
+fn responses(status: u16, body: &Value) -> Vec<Result<ChatCompletionResponse>> {
+    let completion = parse_reply(status, body);
+    let (tokens, estimated_cost) = usage(body);
+    let response = |completion| ChatCompletionResponse {
+        completion,
+        model: body["model"].as_str().unwrap_or_default().into(),
+        estimated_cost,
+        usage_quantity: tokens as f32,
+        usage_unit: "tokens".into(),
+    };
+    match completion {
+        Ok(text) => vec![Ok(response(text))],
+        Err(error) if tokens > 0 => vec![Ok(response(String::new())), Err(error)],
+        Err(error) => vec![Err(error)],
+    }
+}
+
+fn parse_reply(status: u16, body: &Value) -> Result<String> {
     ensure!(
         (200..300).contains(&status),
         "Claude returned HTTP {status}"
@@ -197,12 +240,7 @@ fn parse_reply(status: u16, body: &Value) -> Result<(String, u64)> {
         }
     }
     ensure!(!text.is_empty(), "Claude returned no text");
-    let usage = &body["usage"];
-    let tokens = usage["input_tokens"]
-        .as_u64()
-        .unwrap_or_default()
-        .saturating_add(usage["output_tokens"].as_u64().unwrap_or_default());
-    Ok((text, tokens))
+    Ok(text)
 }
 
 #[async_trait]
@@ -212,8 +250,13 @@ impl ChatCompleter for ClaudeChatCompleter {
         messages: Vec<ChatCompletionMessage>,
         _task_configs: Vec<TaskConfig>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatCompletionResponse>> + Send>>> {
-        let (response, _) = self.complete_with_model(messages).await?;
-        Ok(Box::pin(stream::iter([Ok(response)])))
+        let (status, reply) = self.send(messages).await?;
+        Ok(Box::pin(stream::iter(responses(status, &reply))))
+    }
+
+    fn set_output_schema(&mut self, schema: Value) -> Result<()> {
+        self.output_schema = Some(schema);
+        Ok(())
     }
 }
 
@@ -264,9 +307,32 @@ mod tests {
 
     #[test]
     fn only_text_and_total_usage() {
-        let body = json!({"content":[{"type":"text","text":"one"},{"type":"thinking","text":"hidden"},{"type":"text","text":"two"}],
+        let body = json!({"model":"claude-haiku-5-5","content":[{"type":"text","text":"one"},{"type":"thinking","text":"hidden"},{"type":"text","text":"two"}],
             "usage":{"input_tokens":13,"output_tokens":17}});
-        assert_eq!(parse_reply(200, &body).unwrap(), ("onetwo".into(), 30));
+        let mut replies = responses(200, &body);
+        assert_eq!(replies.len(), 1);
+        let reply = replies.remove(0).unwrap();
+        assert_eq!((reply.completion.as_str(), reply.model.as_str()), ("onetwo", "claude-haiku-5-5"));
+        assert_eq!(reply.usage_quantity, 30.0);
+        // 13 tokens at $0.10 and 17 at $0.50 per million.
+        assert_eq!(reply.estimated_cost, Decimal::new(98, 7));
+    }
+
+    #[test]
+    fn failed_replies_still_cost() {
+        let cut_off = json!({"model":"claude-opus-5-5","stop_reason":"max_tokens",
+            "usage":{"input_tokens":1_000_000,"output_tokens":1_000_000}});
+        let replies = responses(200, &cut_off);
+        assert_eq!(replies[0].as_ref().unwrap().estimated_cost, Decimal::from(24));
+        assert!(replies[0].as_ref().unwrap().completion.is_empty());
+        assert!(replies[1].is_err());
+
+        let replies = responses(529, &Value::Null);
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].is_err());
+
+        let unlisted = json!({"model":"claude-new","usage":{"input_tokens":1_000_000}});
+        assert_eq!(usage(&unlisted).1, Decimal::from(10));
     }
 
     #[test]

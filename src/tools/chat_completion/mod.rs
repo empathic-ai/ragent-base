@@ -118,6 +118,8 @@ pub struct Function {
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct ChatCompletionResponse {
     pub completion: String,
+    /// The model that answered, when the provider reports it.
+    pub model: String,
     pub estimated_cost: Decimal,
     pub usage_quantity: f32,
     pub usage_unit: String,
@@ -152,4 +154,11 @@ pub trait ChatCompleter: Send + Sync + DynClone {
         messages: Vec<ChatCompletionMessage>,
         task_configs: Vec<TaskConfig>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatCompletionResponse>> + Send>>>;
+
+    /// Ask for replies that match a JSON schema.
+    fn set_output_schema(&mut self, _schema: serde_json::Value) -> Result<()> {
+        anyhow::bail!("This chat completer does not support structured replies")
+    }
 }
+
+dyn_clone::clone_trait_object!(ChatCompleter);

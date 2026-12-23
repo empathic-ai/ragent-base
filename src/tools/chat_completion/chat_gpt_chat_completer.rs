@@ -172,6 +172,7 @@ impl ChatCompleter for ChatGPTChatCompleter {
                         estimated_cost: Decimal::ZERO,
                         usage_quantity: 0.0,
                         usage_unit: String::new(),
+                        ..Default::default()
                     })
                 }
 
@@ -184,6 +185,7 @@ impl ChatCompleter for ChatGPTChatCompleter {
                         estimated_cost: cost,
                         usage_quantity: (usage.prompt_tokens + usage.completion_tokens) as f32,
                         usage_unit: "tokens".to_string(),
+                        ..Default::default()
                     })
                 }
 
@@ -192,6 +194,7 @@ impl ChatCompleter for ChatGPTChatCompleter {
                     estimated_cost: Decimal::ZERO,
                     usage_quantity: 0.0,
                     usage_unit: String::new(),
+                    ..Default::default()
                 }),
 
                 _ => Ok(super::ChatCompletionResponse {
@@ -199,6 +202,7 @@ impl ChatCompleter for ChatGPTChatCompleter {
                     estimated_cost: Decimal::ZERO,
                     usage_quantity: 0.0,
                     usage_unit: String::new(),
+                    ..Default::default()
                 }),
             }
         });

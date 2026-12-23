@@ -157,6 +157,7 @@ fn generate(
                     estimated_cost: Decimal::ZERO,
                     usage_quantity: 1.0,
                     usage_unit: "tokens".into(),
+                    ..Default::default()
                 }))
                 .map_err(|_| anyhow!("llama.cpp response stream was closed"))?;
         }
