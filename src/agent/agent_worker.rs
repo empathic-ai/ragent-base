@@ -92,6 +92,8 @@ pub struct StructuredReply {
     pub text: String,
     /// The model that answered, which may be a fallback. Empty if not reported.
     pub model: String,
+    /// Already reported to `usage`.
+    pub cost: MicroUsd,
 }
 
 /// Result returned by an isolated task executor.
@@ -1521,9 +1523,11 @@ impl AgentWorker {
         let mut reply = StructuredReply::default();
         while let Some(result) = stream.next().await {
             let response = result?;
+            let cost = MicroUsd::charge(response.estimated_cost);
+            reply.cost += cost;
             usage.report(
                 response.model.clone(),
-                MicroUsd::charge(response.estimated_cost),
+                cost,
                 response.usage_quantity,
                 response.usage_unit,
             );
