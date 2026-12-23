@@ -92,9 +92,7 @@ impl Synthesizer for AzureSynthesizer {
         );
 
         let client = common::requests::streaming_client();
-        let response = client.post(url).headers(headers).send().await?;
-
-        let x = response.status(); //.as_str();
+        let response = client.post(url).headers(headers).send().await?.error_for_status()?;
 
         //println!("Headers:\n{:#?}", response.headers());
         let body = response.text().await?;
@@ -121,7 +119,8 @@ impl Synthesizer for AzureSynthesizer {
             .headers(headers)
             .body(ssml.clone())
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
 
         //println!("Generated speech: {}", ssml.clone());
 

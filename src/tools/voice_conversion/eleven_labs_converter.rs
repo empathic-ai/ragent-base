@@ -94,7 +94,8 @@ impl VoiceConverter for ElevenLabsConverter {
             //.header("Authorization", format!("Bearer {}", self.access_token))
             .headers(headers)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
 
         let bytes = response.bytes().await?;
 

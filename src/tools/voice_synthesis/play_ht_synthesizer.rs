@@ -69,7 +69,7 @@ impl PlayHTSynthesizer {
     pub fn new_from_env(synthesizer_config: SynthesizerConfig) -> Self {
         Self::new(
             crate::api_key::ApiKey::PlayHt.read_or_warn(),
-            env::var("PLAY_HT_USER_ID").unwrap(),
+            env::var("PLAY_HT_USER_ID").unwrap_or_default(),
             synthesizer_config,
         )
     }
@@ -126,11 +126,8 @@ impl Synthesizer for PlayHTSynthesizer {
             .json(&body)
             .timeout(std::time::Duration::from_secs(15))
             .send()
-            .await?;
-
-        if !response.status().is_success() {
-            panic!("Play.ht API error status code {}", response.status()); // Use proper error handling instead of panic
-        }
+            .await?
+            .error_for_status()?;
 
         let bytes = response.bytes().await?;
 
