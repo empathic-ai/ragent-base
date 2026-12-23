@@ -90,7 +90,7 @@ impl Synthesizer for AzureSynthesizer {
             HeaderValue::from_str(&self.api_key)?,
         );
 
-        let client = reqwest::Client::new();
+        let client = common::requests::streaming_client();
         let response = client.post(url).headers(headers).send().await?;
 
         let x = response.status(); //.as_str();
@@ -140,7 +140,7 @@ impl Synthesizer for AzureSynthesizer {
 
         let request = SSMLRequest { ssml };
 
-        let client = reqwest::Client::new();
+        let client = common::requests::streaming_client();
         let response: SSMLResponse = client
             .post(url)
             .headers(headers)

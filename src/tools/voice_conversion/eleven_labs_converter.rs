@@ -55,7 +55,7 @@ impl VoiceConverter for ElevenLabsConverter {
     ) -> Result<VoiceConversionResult> {
         let _permit = self.semaphore.acquire().await?;
 
-        let client = reqwest::ClientBuilder::new().build()?;
+        let client = common::requests::streaming_client();
         let voice_id = VOICE_ID_BY_NAME.get(&voice_name).unwrap();
         let api_key = self.api_key.clone();
 

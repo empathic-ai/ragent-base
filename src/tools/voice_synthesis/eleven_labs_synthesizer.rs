@@ -55,7 +55,7 @@ impl Synthesizer for ElevenLabsSynthesizer {
     ) -> Result<SynthesisResult> {
         let _permit = self.semaphore.acquire().await?;
 
-        let client = reqwest::ClientBuilder::new().build()?;
+        let client = common::requests::streaming_client();
 
         let voice_id = VOICE_ID_BY_NAME
             .get(&voice_name)

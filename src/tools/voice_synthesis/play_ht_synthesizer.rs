@@ -91,7 +91,7 @@ impl Synthesizer for PlayHTSynthesizer {
         voice_name: String,
         text: String,
     ) -> Result<SynthesisResult> {
-        let client = reqwest::Client::new();
+        let client = common::requests::streaming_client();
         let mut headers = HeaderMap::new();
         headers.insert(
             "Authorization",

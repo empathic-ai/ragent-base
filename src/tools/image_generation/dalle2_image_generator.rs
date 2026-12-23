@@ -23,7 +23,7 @@ impl ImageGenerator for Dalle2ImageGenerator {
             .await?;
         let url = &image_response.inner.data[0];
 
-        let bytes = reqwest::get(url.url.clone()).await?.bytes().await?;
+        let bytes = ::common::requests::client().get(url.url.clone()).send().await?.bytes().await?;
 
         Ok(ImageResult {
             bytes: bytes.to_vec(),
