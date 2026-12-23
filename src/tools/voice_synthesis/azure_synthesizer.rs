@@ -3,7 +3,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use lazy_static::lazy_static;
 use reqwest::header::{HeaderMap, HeaderValue};
-use std::{collections::HashMap, env, error::Error};
+use crate::api_key::ApiKey;
+use std::{collections::HashMap, error::Error};
 use tokio::sync::Semaphore;
 
 lazy_static! {
@@ -36,7 +37,7 @@ pub struct AzureSynthesizer {
 impl AzureSynthesizer {
     pub fn new_from_env() -> AzureSynthesizer {
         AzureSynthesizer {
-            api_key: env::var("AZURE_API_KEY").unwrap(),
+            api_key: ApiKey::Azure.read_or_warn(),
             semaphore: Semaphore::new(2),
         }
     }

@@ -7,7 +7,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
-use std::{env, error::Error};
+use crate::api_key::ApiKey;
+use std::error::Error;
 use tokio::sync::Semaphore;
 
 #[derive(Debug)]
@@ -39,7 +40,7 @@ impl ElevenLabsConverter {
     pub fn new_from_env() -> Self {
         // pcm: pcm_24000
         Self {
-            api_key: env::var("ELEVEN_LABS_KEY").unwrap(),
+            api_key: ApiKey::ElevenLabs.read_or_warn(),
             format: "pcm_16000".to_string(),
             semaphore: Semaphore::new(5),
         }

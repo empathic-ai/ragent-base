@@ -5,7 +5,6 @@ use openai_api_rs::v1::{
     image::ImageGenerationRequest,
     *,
 };
-use std::env;
 
 #[derive(Debug, Default)]
 pub struct Dalle2ImageGenerator {
@@ -15,7 +14,7 @@ pub struct Dalle2ImageGenerator {
 impl ImageGenerator for Dalle2ImageGenerator {
     async fn get_image(&self, description: String) -> Result<ImageResult> {
         let client = OpenAIClientBuilder::new()
-            .with_api_key(env::var("OPENAI_API_KEY").unwrap().to_string())
+            .with_api_key(crate::api_key::ApiKey::OpenAi.read()?)
             .build()
             .unwrap();
         let image_response = client

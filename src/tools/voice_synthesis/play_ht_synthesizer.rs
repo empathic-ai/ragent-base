@@ -68,7 +68,7 @@ pub struct PlayHTSynthesizer {
 impl PlayHTSynthesizer {
     pub fn new_from_env(synthesizer_config: SynthesizerConfig) -> Self {
         Self::new(
-            env::var("PLAY_HT_KEY").unwrap(),
+            crate::api_key::ApiKey::PlayHt.read_or_warn(),
             env::var("PLAY_HT_USER_ID").unwrap(),
             synthesizer_config,
         )

@@ -95,7 +95,7 @@ impl Transcriber for DeepgramTranscriber {
         // If only one language is supported, use Deepgram's streaming mode (which don't support language detection)
         // Otherwise, use Deepgram's non-streaming mode
         if self.languages.len() == 1 {
-            let api_key = env::var("DEEPGRAM_API_KEY").context("Missing DEEPGRAM_API_KEY")?;
+            let api_key = crate::api_key::ApiKey::Deepgram.read()?;
             let (mut async_tx, async_rx) = mpsc::unbounded::<Result<TranscriptionResponse>>();
 
             let stream = Arc::new(Mutex::new(stream));

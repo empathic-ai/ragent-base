@@ -36,7 +36,7 @@ impl PyannoteClient {
         })
     }
     pub fn from_env() -> Result<Self> {
-        Self::new(std::env::var("PYANNOTE_API_KEY").context("Missing PYANNOTE_API_KEY")?)
+        Self::new(crate::api_key::ApiKey::Pyannote.read()?)
     }
     async fn post<T: DeserializeOwned>(&self, path: &str, payload: &Value) -> Result<T> {
         let response = self

@@ -15,6 +15,8 @@ pub mod service {
 ))]
 pub mod speaker_identity;
 
+pub mod api_key;
+
 use std::any::Any;
 
 #[cfg(feature = "tonic")]

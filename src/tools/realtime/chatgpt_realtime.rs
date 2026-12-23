@@ -1,4 +1,3 @@
-use std::env;
 use std::process::exit;
 
 use futures::SinkExt;
@@ -35,7 +34,7 @@ impl Clone for ChatGPTRealtime {
 
 impl ChatGPTRealtime {
     pub async fn new_from_env() -> Self {
-        Self::new(env::var("OPENAI_API_KEY").unwrap()).await
+        Self::new(crate::api_key::ApiKey::OpenAi.read_or_warn()).await
     }
 
     pub async fn new(api_key: String) -> Self {

@@ -4,7 +4,8 @@ use reqwest::header::HeaderMap;
 use anyhow::{Result, anyhow};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::{env, str::FromStr};
+use crate::api_key::ApiKey;
+use std::str::FromStr;
 use tokio::sync::Semaphore;
 
 use super::super::eleven_labs_helpers::VOICE_ID_BY_NAME;
@@ -38,7 +39,7 @@ impl ElevenLabsSynthesizer {
     // for esp32 -- format = pcm_16000, pcm_24000
     pub fn new_from_env() -> Self {
         Self {
-            api_key: env::var("ELEVEN_LABS_KEY").unwrap(),
+            api_key: ApiKey::ElevenLabs.read_or_warn(),
             format: "pcm_16000".to_string(),
             semaphore: Semaphore::new(5),
         }

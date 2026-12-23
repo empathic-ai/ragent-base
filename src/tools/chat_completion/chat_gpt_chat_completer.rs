@@ -35,7 +35,7 @@ impl ChatGPTChatCompleter {
     /// A missing key is reported by the first request, so agents can still start.
     pub fn new_from_env() -> Self {
         Self {
-            api_key: env::var("OPENAI_API_KEY").unwrap_or_default(),
+            api_key: crate::api_key::ApiKey::OpenAi.read_or_warn(),
         }
     }
 }
@@ -51,7 +51,7 @@ impl ChatCompleter for ChatGPTChatCompleter {
         //GPT4_0613
 
         if self.api_key.trim().is_empty() {
-            return Err(anyhow!("Missing OPENAI_API_KEY"));
+            return Err(anyhow!("Missing {}", crate::api_key::ApiKey::OpenAi.variable()));
         }
         info!("Getting chat response from OpenAI API...");
 

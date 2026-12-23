@@ -30,11 +30,8 @@ impl ClaudeChatCompleter {
     }
 
     pub fn new_from_env() -> Result<Self> {
-        let key =
-            env::var("ANTHROPIC_API_KEY").map_err(|_| anyhow!("Missing ANTHROPIC_API_KEY"))?;
-        ensure!(!key.trim().is_empty(), "Missing ANTHROPIC_API_KEY");
         Ok(Self::new(
-            key,
+            crate::api_key::ApiKey::Anthropic.read()?,
             env::var("ANTHROPIC_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into()),
         ))
     }

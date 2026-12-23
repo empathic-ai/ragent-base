@@ -9,7 +9,8 @@ use openai_api_rs::v1::{
     *,
 };
 use reqwest::header::{HeaderMap, HeaderValue};
-use std::{collections::HashMap, env, error::Error};
+use crate::api_key::ApiKey;
+use std::{collections::HashMap, error::Error};
 use tokio::sync::Semaphore;
 
 lazy_static! {
@@ -33,7 +34,7 @@ pub struct OpenAISynthesizer {
 impl OpenAISynthesizer {
     pub fn new_from_env() -> OpenAISynthesizer {
         OpenAISynthesizer {
-            api_key: env::var("OPENAI_API_KEY").unwrap(),
+            api_key: ApiKey::OpenAi.read_or_warn(),
         }
     }
 }
@@ -51,7 +52,7 @@ impl Synthesizer for OpenAISynthesizer {
         todo!()
         /*
         let voice_name = VOICE_NAME_BY_NAME.get(&voice_name).unwrap();
-        let client = OpenAIClientBuilder::new().with_api_key(env::var("OPENAI_API_KEY").unwrap().to_string()).build().unwrap();
+        let client = OpenAIClientBuilder::new().with_api_key(self.api_key.clone()).build().unwrap();
         let response = client.audio_speech(AudioSpeechRequest::new("tts-1-hd".to_string(), voice_name.to_owned(), text, "".to_string())).await?;
         Ok(SynthesisResult { bytes: response.inner.bytes.to_vec(), ..Default::default() })
         */
