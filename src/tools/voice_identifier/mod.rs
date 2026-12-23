@@ -1,6 +1,5 @@
 // TODO: Finish implementation
 //#[cfg(not(any(target_arch = "wasm32", target_arch = "xtensa")))]
-//pub mod azure_identifier;
 //#[cfg(not(any(target_arch = "wasm32", target_arch = "xtensa")))]
 //pub use azure_identifier::*;
 

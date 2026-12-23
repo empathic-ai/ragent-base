@@ -35,7 +35,6 @@ pub use agent_worker::*;
 // TODO: Reimplement with audio graph
 //#[cfg(not(target_os = "android"))]
 //#[cfg(not(target_arch = "wasm32"))]
-//pub mod converter_worker;
 //#[cfg(not(target_os = "android"))]
 //#[cfg(not(target_arch = "wasm32"))]
 //pub use converter_worker::*;
@@ -43,7 +42,6 @@ pub use agent_worker::*;
 pub mod user_agent;
 pub use user_agent::*;
 
-//pub mod audio_buffer;
 //pub use audio_buffer::*;
 
 //use crate::{types::*, NEW_IMAGE, RESPONSE_ERROR};
