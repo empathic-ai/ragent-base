@@ -32,9 +32,10 @@ pub struct ChatGPTChatCompleter {
 }
 
 impl ChatGPTChatCompleter {
+    /// A missing key is reported by the first request, so agents can still start.
     pub fn new_from_env() -> Self {
         Self {
-            api_key: env::var("OPENAI_API_KEY").unwrap(),
+            api_key: env::var("OPENAI_API_KEY").unwrap_or_default(),
         }
     }
 }
@@ -49,6 +50,9 @@ impl ChatCompleter for ChatGPTChatCompleter {
         //GPT3_5_TURBO
         //GPT4_0613
 
+        if self.api_key.trim().is_empty() {
+            return Err(anyhow!("Missing OPENAI_API_KEY"));
+        }
         info!("Getting chat response from OpenAI API...");
 
         let mut messages: Vec<_> = messages

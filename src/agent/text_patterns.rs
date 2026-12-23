@@ -60,7 +60,7 @@ mod tests {
     fn sentences_leave_unterminated_stream_tail_unmatched() {
         let text = "Hello!世界。 Really?\r\nYes. unfinished";
         let sentences: Vec<_> = SENTENCE.find_iter(text).map(|m| m.as_str()).collect();
-        assert_eq!(sentences, ["Hello!", "世界。 Really?", "\r\n", "Yes."]);
+        assert_eq!(sentences, ["Hello!", "世界。", " Really?", "\r\n", "Yes."]);
         assert_eq!(SENTENCE.find_iter("unfinished").count(), 0);
     }
 
