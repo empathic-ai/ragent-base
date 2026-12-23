@@ -191,10 +191,17 @@ impl TranscriberWorker {
         tokio::task::spawn(async move {
             //println!("Starting transcriber.");
 
-            let mut transcriber_output_rx = transcriber
+            // Without a working transcriber (no key, say) the agent can't hear, but still runs.
+            let mut transcriber_output_rx = match transcriber
                 .transcribe_stream(16000, transcriber_input_rx, _token.clone())
                 .await
-                .expect("Transcription error");
+            {
+                Ok(output) => output,
+                Err(error) => {
+                    tracing::error!(%error, "This agent can't hear speech");
+                    return;
+                }
+            };
 
             // Using Handle::block_on to run async code in the new thread.
             while let Some(ev) = transcriber_output_rx.next().await {
