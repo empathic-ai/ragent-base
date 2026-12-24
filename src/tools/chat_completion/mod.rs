@@ -148,6 +148,8 @@ pub struct WebPage {
     pub title: String,
     /// What it says, if it was opened. Written by strangers.
     pub text: Option<String>,
+    /// How old the search says it is, such as "December 23, 2026".
+    pub age: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

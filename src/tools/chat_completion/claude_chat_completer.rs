@@ -172,11 +172,11 @@ fn web_pages(body: &Value) -> Vec<WebPage> {
         if block["type"] == "web_search_tool_result" {
             // An error is an object instead of a list.
             pages.extend(found.as_array().into_iter().flatten().filter(|page| page["type"] == "web_search_result")
-                .map(|page| WebPage { url: text(&page["url"]), title: text(&page["title"]), text: None }));
+                .map(|page| WebPage { url: text(&page["url"]), title: text(&page["title"]), text: None, age: page["page_age"].as_str().map(Into::into) }));
         } else if block["type"] == "web_fetch_tool_result" && found["type"] == "web_fetch_result" {
             let document = &found["content"];
             let words = (document["source"]["type"] == "text").then(|| text(&document["source"]["data"]));
-            pages.push(WebPage { url: text(&found["url"]), title: text(&document["title"]), text: words });
+            pages.push(WebPage { url: text(&found["url"]), title: text(&document["title"]), text: words, age: None });
         }
     }
     pages
@@ -470,7 +470,7 @@ mod tests {
         let mut reply = json!({"model":"claude-haiku-5-5","stop_reason":"end_turn","usage":{"input_tokens":1_000,"output_tokens":0,"server_tool_use":{"web_search_requests":2,"web_fetch_requests":1}},"content":[
             {"type":"text","text":"Let me look."},
             {"type":"server_tool_use","id":"a","name":"web_search","input":{"query":"q"}},
-            {"type":"web_search_tool_result","tool_use_id":"a","content":[{"type":"web_search_result","url":"https://a.example/1","title":"One","encrypted_content":"x"}]},
+            {"type":"web_search_tool_result","tool_use_id":"a","content":[{"type":"web_search_result","url":"https://a.example/1","title":"One","encrypted_content":"x","page_age":"December 23, 2026"}]},
             {"type":"web_search_tool_result","tool_use_id":"b","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}},
             {"type":"server_tool_use","id":"c","name":"web_fetch","input":{"url":"https://a.example/1"}},
             {"type":"web_fetch_tool_result","tool_use_id":"c","content":{"type":"web_fetch_result","url":"https://a.example/1","content":{"type":"document","title":"One","source":{"type":"text","media_type":"text/plain","data":"Doors at 7"}}}},
@@ -480,8 +480,8 @@ mod tests {
         let done = replies[0].as_ref().unwrap();
         assert_eq!(done.completion, "{}");
         assert_eq!(done.pages, [
-            WebPage { url: "https://a.example/1".into(), title: "One".into(), text: None },
-            WebPage { url: "https://a.example/1".into(), title: "One".into(), text: Some("Doors at 7".into()) },
+            WebPage { url: "https://a.example/1".into(), title: "One".into(), text: None, age: Some("December 23, 2026".into()) },
+            WebPage { url: "https://a.example/1".into(), title: "One".into(), text: Some("Doors at 7".into()), age: None },
         ]);
         // Two searches and 1,000 tokens at $0.10 per million.
         assert_eq!(done.estimated_cost, Decimal::new(201, 4));
