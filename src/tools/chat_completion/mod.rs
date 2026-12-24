@@ -123,6 +123,28 @@ pub struct ChatCompletionResponse {
     pub estimated_cost: Decimal,
     pub usage_quantity: f32,
     pub usage_unit: String,
+    /// Web pages the provider found or opened for this reply.
+    pub pages: Vec<WebPage>,
+}
+
+/// How much a reply may look up on the web, and where the person is, roughly.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WebAccess {
+    pub searches: u32,
+    /// Most pages opened, and how much of each is read.
+    pub pages: u32,
+    pub page_tokens: u32,
+    /// An IANA name, such as `America/New_York`.
+    pub time_zone: Option<String>,
+}
+
+/// A page the provider really returned, unlike an address a model writes.
+#[derive(Debug, Deserialize, Clone, Default, PartialEq)]
+pub struct WebPage {
+    pub url: String,
+    pub title: String,
+    /// What it says, if it was opened. Written by strangers.
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -158,6 +180,11 @@ pub trait ChatCompleter: Send + Sync + DynClone {
     /// Ask for replies that match a JSON schema.
     fn set_output_schema(&mut self, _schema: serde_json::Value) -> Result<()> {
         anyhow::bail!("This chat completer does not support structured replies")
+    }
+
+    /// Let replies use the web. Searches cost extra.
+    fn set_web_access(&mut self, _web: WebAccess) -> Result<()> {
+        anyhow::bail!("This chat completer cannot use the web")
     }
 }
 

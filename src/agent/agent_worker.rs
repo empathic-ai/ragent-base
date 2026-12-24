@@ -94,6 +94,8 @@ pub struct StructuredReply {
     pub model: String,
     /// Already reported to `usage`.
     pub cost: MicroUsd,
+    /// Web pages found or opened for it, for a completer with web access.
+    pub pages: Vec<crate::tools::chat_completion::WebPage>,
 }
 
 /// Result returned by an isolated task executor.
@@ -1539,6 +1541,7 @@ impl AgentWorker {
                 response.usage_unit,
             );
             reply.text.push_str(&response.completion);
+            reply.pages.extend(response.pages);
             if !response.model.is_empty() {
                 reply.model = response.model;
             }
