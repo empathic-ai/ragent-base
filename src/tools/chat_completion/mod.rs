@@ -84,6 +84,9 @@ pub enum Content {
     ImageUrl(Vec<ImageUrl>),
 }
 
+/// How the address of a JPEG that comes with the message starts. Base64 follows.
+pub const JPEG: &str = "data:image/jpeg;base64,";
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[allow(non_camel_case_types)]
 pub struct ImageUrl {

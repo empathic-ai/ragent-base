@@ -91,29 +91,37 @@ impl ClaudeChatCompleter {
         Ok((status.as_u16(), reply))
     }
 
-    fn request_body(&self, messages: Vec<(MessageRole, String)>) -> Value {
+    fn request_body(&self, messages: Vec<(MessageRole, Said)>) -> Value {
         let mut system = Vec::new();
-        let mut turns: Vec<(&str, String)> = Vec::new();
-        for (role, text) in messages {
+        let mut turns: Vec<(&str, Vec<Said>)> = Vec::new();
+        for (role, said) in messages {
             let role = match role {
                 MessageRole::system => {
-                    system.push(text);
+                    if let Said::Text(text) = said {
+                        system.push(text);
+                    }
                     continue;
                 }
                 MessageRole::user => "user",
                 MessageRole::assistant | MessageRole::function => "assistant",
             };
             match turns.last_mut() {
-                Some((last, content)) if *last == role => {
-                    content.push('\n');
-                    content.push_str(&text);
-                }
-                _ => turns.push((role, text)),
+                Some((last, content)) if *last == role => match (content.last_mut(), said) {
+                    (Some(Said::Text(before)), Said::Text(text)) => {
+                        before.push('\n');
+                        before.push_str(&text);
+                    }
+                    (_, said) => content.push(said),
+                },
+                _ => turns.push((role, vec![said])),
             }
         }
         let messages = turns
             .into_iter()
-            .map(|(role, content)| json!({"role":role,"content":content}))
+            .map(|(role, content)| match content.as_slice() {
+                [Said::Text(text)] => json!({"role":role,"content":text}),
+                parts => json!({"role":role,"content":parts.iter().map(Said::part).collect::<Vec<_>>()}),
+            })
             .collect::<Vec<_>>();
         let mut body = json!({
             "model": self.model, "max_tokens": self.max_tokens,
@@ -208,14 +216,42 @@ fn fallback_header(model: &str) -> reqwest::header::HeaderMap {
     headers
 }
 
-fn text_messages(messages: Vec<ChatCompletionMessage>) -> Result<Vec<(MessageRole, String)>> {
-    messages
-        .into_iter()
-        .map(|message| match message.content {
-            Content::Text(text) => Ok((message.role, text)),
-            Content::ImageUrl(_) => bail!("Images are not supported yet"),
-        })
-        .collect()
+enum Said {
+    Text(String),
+    /// A JPEG as base64.
+    Picture(String),
+}
+
+impl From<&str> for Said {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl Said {
+    fn part(&self) -> Value {
+        match self {
+            Self::Text(text) => json!({"type":"text","text":text}),
+            Self::Picture(data) => json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}}),
+        }
+    }
+}
+
+/// Pictures have to come with the message. Links aren't opened.
+fn read_messages(messages: Vec<ChatCompletionMessage>) -> Result<Vec<(MessageRole, Said)>> {
+    let mut read = Vec::new();
+    for message in messages {
+        match message.content {
+            Content::Text(text) => read.push((message.role, Said::Text(text))),
+            Content::ImageUrl(images) => for image in images {
+                let Some(data) = image.image_url.as_ref().and_then(|image| image.url.strip_prefix(super::JPEG)) else {
+                    bail!("Only JPEG pictures sent with the message are supported")
+                };
+                read.push((message.role.clone(), Said::Picture(data.into())));
+            },
+        }
+    }
+    Ok(read)
 }
 
 /// US cents per million input and output tokens.
@@ -317,7 +353,7 @@ impl ChatCompleter for ClaudeChatCompleter {
         messages: Vec<ChatCompletionMessage>,
         _task_configs: Vec<TaskConfig>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatCompletionResponse>> + Send>>> {
-        let mut body = self.request_body(text_messages(messages)?);
+        let mut body = self.request_body(read_messages(messages)?);
         let mut replies = Vec::new();
         for round in 1.. {
             let (status, reply) = match self.send(&body).await {
@@ -347,6 +383,7 @@ impl ChatCompleter for ClaudeChatCompleter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{ContentType, ImageUrl, ImageUrlType};
 
     #[test]
     fn merges_system_and_adjacent_roles() {
@@ -481,15 +518,19 @@ mod tests {
                 .to_string(),
             "Claude returned HTTP 401"
         );
-        let image = ChatCompletionMessage {
+        let picture = |url: &str| ChatCompletionMessage {
             role: MessageRole::user,
-            content: Content::ImageUrl(vec![]),
+            content: Content::ImageUrl(vec![ImageUrl { r#type: ContentType::image_url, text: None, image_url: Some(ImageUrlType { url: url.into() }) }]),
             name: None,
             function_call: None,
         };
-        assert_eq!(
-            text_messages(vec![image]).unwrap_err().to_string(),
-            "Images are not supported yet"
-        );
+        assert!(read_messages(vec![picture("https://example.com/a.jpg")]).is_err(), "links aren't opened");
+        let mut said = read_messages(vec![picture("data:image/jpeg;base64,AAAA")]).unwrap();
+        said.push((MessageRole::user, "What is this?".into()));
+        let body = ClaudeChatCompleter::new("key", "claude-haiku-5-5").request_body(said);
+        assert_eq!(body["messages"], json!([{"role":"user","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"AAAA"}},
+            {"type":"text","text":"What is this?"},
+        ]}]));
     }
 }

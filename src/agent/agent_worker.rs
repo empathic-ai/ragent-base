@@ -1521,14 +1521,33 @@ impl AgentWorker {
         config: AgentConfig,
         prompt: String,
         schema: serde_json::Value,
+        chat_completer: Box<dyn ChatCompleter>,
+        usage: &UsageReporter,
+    ) -> Result<StructuredReply> {
+        Self::run_structured_with_pictures(config, prompt, Vec::new(), schema, chat_completer, usage).await
+    }
+
+    /// The same with pictures, each a JPEG as base64. They come before the prompt.
+    pub async fn run_structured_with_pictures(
+        config: AgentConfig,
+        prompt: String,
+        pictures: Vec<String>,
+        schema: serde_json::Value,
         mut chat_completer: Box<dyn ChatCompleter>,
         usage: &UsageReporter,
     ) -> Result<StructuredReply> {
         ensure!(usage.is_available(), "The usage budget is used up");
         chat_completer.set_output_schema(schema)?;
-        let mut stream = chat_completer
-            .get_response(Self::isolated_messages(&config, prompt), Vec::new())
-            .await?;
+        let mut messages = Self::isolated_messages(&config, prompt);
+        if !pictures.is_empty() {
+            let content = Content::ImageUrl(pictures.into_iter().map(|jpeg| ImageUrl {
+                r#type: ContentType::image_url,
+                text: None,
+                image_url: Some(ImageUrlType { url: format!("{JPEG}{jpeg}") }),
+            }).collect());
+            messages.insert(1, ChatCompletionMessage { role: MessageRole::user, content, name: None, function_call: None });
+        }
+        let mut stream = chat_completer.get_response(messages, Vec::new()).await?;
         let mut reply = StructuredReply::default();
         while let Some(result) = stream.next().await {
             let response = result?;
