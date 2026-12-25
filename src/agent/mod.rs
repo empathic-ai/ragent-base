@@ -30,6 +30,7 @@ use async_trait::async_trait;
 
 pub mod agent_worker;
 mod text_patterns;
+pub use text_patterns::sentences;
 pub use agent_worker::*;
 
 // TODO: Reimplement with audio graph

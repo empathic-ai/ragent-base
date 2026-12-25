@@ -27,6 +27,25 @@ pub(super) fn split_speech(input: &str, flush_tail: bool) -> (Vec<&str>, &str) {
     }
 }
 
+/// The sentences of a whole text, for speaking them one after the other.
+/// Unlike in a stream, what follows is known: "4.50" and "9 p.m. on Sunday"
+/// stay together.
+pub fn sentences(text: &str) -> Vec<&str> {
+    let (mut sentences, mut start) = (Vec::new(), 0);
+    for (at, char) in text.char_indices() {
+        let end = at + char.len_utf8();
+        let rest = &text[end..];
+        let ends = match char {
+            '\n' | '。' | '！' | '？' => true,
+            '.' | '!' | '?' | '…' => rest.starts_with(char::is_whitespace) && !rest.trim_start().starts_with(char::is_lowercase),
+            _ => false,
+        };
+        if ends { sentences.push(&text[start..end]); start = end; }
+    }
+    sentences.push(&text[start..]);
+    sentences.into_iter().map(str::trim).filter(|sentence| is_speakable_sentence(sentence)).collect()
+}
+
 pub(super) fn is_speakable_sentence(sentence: &str) -> bool {
     !sentence
         .trim()
@@ -54,6 +73,12 @@ mod tests {
             let captures = COMMAND_NAME.captures(text);
             assert_eq!(captures.as_ref().map(|c| &c[1]), expected, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_whole_text_splits_where_people_pause() {
+        assert_eq!(super::sentences("Sure! It's $4.50, from 9 p.m. on Sunday.\nShall I add it"), ["Sure!", "It's $4.50, from 9 p.m. on Sunday.", "Shall I add it"]);
+        assert!(super::sentences(" ... \n").is_empty());
     }
 
     #[test]

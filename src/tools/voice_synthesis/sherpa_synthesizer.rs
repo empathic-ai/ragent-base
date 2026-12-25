@@ -3,9 +3,9 @@ use async_trait::async_trait;
 use rust_decimal::Decimal;
 use sherpa_onnx::{
     GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsModelConfig,
-    OfflineTtsPocketModelConfig,
+    OfflineTtsPocketModelConfig, OfflineTtsSupertonicModelConfig,
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use super::{SynthesisResult, SynthesisStream, Synthesizer};
 
@@ -25,6 +25,8 @@ pub enum SherpaVoiceConfig {
 pub struct SherpaSynthesizer {
     tts: Arc<OfflineTts>,
     default_voice: Option<SherpaVoiceConfig>,
+    /// How much louder streamed speech is made.
+    gain: f32,
 }
 
 impl SherpaSynthesizer {
@@ -34,6 +36,7 @@ impl SherpaSynthesizer {
         Ok(Self {
             tts: Arc::new(tts),
             default_voice: None,
+            gain: 5.0,
         })
     }
 
@@ -65,6 +68,27 @@ impl SherpaSynthesizer {
             ..Default::default()
         })
     }
+
+    /// Supertonic as Sherpa publishes it: `duration_predictor*.onnx`,
+    /// `text_encoder*.onnx`, `vector_estimator*.onnx`, `vocoder*.onnx`,
+    /// `tts.json`, `unicode_indexer.bin` and `voice.bin` in one folder.
+    pub fn from_folder(folder: impl AsRef<Path>) -> Result<Self> {
+        let folder = folder.as_ref();
+        let files: Vec<String> = std::fs::read_dir(folder).map_err(|error| anyhow!("no voice model in {}: {error}", folder.display()))?
+            .filter_map(|file| Some(file.ok()?.file_name().to_str()?.to_string())).collect();
+        // Sherpa ends the whole process when one is missing.
+        let file = |name: &str| files.iter().find(|file| file.starts_with(name)).map(|file| Some(folder.join(file).to_string_lossy().into_owned()))
+            .ok_or_else(|| anyhow!("{} has no {name}", folder.display()));
+        let supertonic = OfflineTtsSupertonicModelConfig {
+            duration_predictor: file("duration_predictor")?, text_encoder: file("text_encoder")?, vector_estimator: file("vector_estimator")?, vocoder: file("vocoder")?,
+            tts_json: file("tts.json")?, unicode_indexer: file("unicode_indexer")?, voice_style: file("voice.bin")?,
+        };
+        let model = OfflineTtsModelConfig { num_threads: 4, supertonic, ..Default::default() };
+        Ok(Self { gain: 2.0, ..Self::new(OfflineTtsConfig { model, max_num_sentences: 1, ..Default::default() })? })
+    }
+
+    /// How many voices there are: `speaker:0` is the first.
+    pub fn voices(&self) -> usize { self.tts.num_speakers().max(1) as usize }
 
     pub fn with_default_voice(mut self, voice: SherpaVoiceConfig) -> Self {
         self.default_voice = Some(voice);
@@ -126,7 +150,7 @@ impl Synthesizer for SherpaSynthesizer {
         let format = delune::AudioFormat::new(self.tts.sample_rate() as u32, 1, 16);
         let (sender, chunks) = tokio::sync::mpsc::channel(8);
         let (finished, completion) = tokio::sync::oneshot::channel();
-        let tts = self.tts.clone();
+        let (tts, gain) = (self.tts.clone(), self.gain);
         tokio::task::spawn_blocking(move || {
             let started = std::time::Instant::now();
             let mut first = true;
@@ -137,7 +161,7 @@ impl Synthesizer for SherpaSynthesizer {
                 }
                 for chunk in samples.chunks(480) {
                     let pcm = chunk.iter().map(|sample| {
-                        let amplified = if sample.is_finite() { sample * 5.0 } else { 0.0 };
+                        let amplified = if sample.is_finite() { sample * gain } else { 0.0 };
                         (amplified.clamp(-0.95, 0.95) * 32767.0) as i16
                     }).collect();
                     if sender.blocking_send(pcm).is_err() {
@@ -224,6 +248,26 @@ fn speech_gain(samples: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{pcm_f32_to_wav, speech_gain};
+
+    #[tokio::test]
+    #[ignore = "Requires SHERPA_TEST_VOICE, the folder of a voice model"]
+    async fn every_voice_speaks_as_it_goes() {
+        use super::{SherpaSynthesizer, Synthesizer};
+        assert!(SherpaSynthesizer::from_folder(std::env::temp_dir().join("no such model")).is_err());
+        let speaker = SherpaSynthesizer::from_folder(std::env::var("SHERPA_TEST_VOICE").unwrap()).unwrap();
+        assert!(speaker.voices() > 1);
+        for voice in 0..speaker.voices() {
+            let from = std::time::Instant::now();
+            let mut speech = speaker.create_speech_stream(String::new(), format!("speaker:{voice}"), "The market opens at nine on Saturday.".into()).await.unwrap().unwrap();
+            let (mut samples, mut first) = (Vec::new(), None);
+            while let Some(chunk) = speech.chunks.recv().await { first.get_or_insert_with(|| from.elapsed()); samples.extend(chunk); }
+            speech.completion.await.unwrap().unwrap();
+            let seconds = samples.len() as f32 / speech.format.sample_rate as f32;
+            let loud = samples.iter().filter(|sample| sample.unsigned_abs() > 31_000).count();
+            println!("voice {voice}: {seconds:.1} s of speech after {} ms", first.unwrap().as_millis());
+            assert!((1.0..6.0).contains(&seconds) && loud < samples.len() / 200, "{loud} of {} too loud", samples.len());
+        }
+    }
 
     #[test]
     fn gain_is_bounded_and_peak_safe() {
