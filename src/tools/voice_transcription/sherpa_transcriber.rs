@@ -193,7 +193,8 @@ impl Transcriber for SherpaTranscriber {
                     Ok(decoded) => decoded,
                     Err(error) => { let _ = output.unbounded_send(Err(error)); break; }
                 };
-                let text = result.as_ref().map(|result| result.text.trim().to_string()).unwrap_or_default();
+                let text = result.as_ref().map(|result| result.text.trim_start_matches(|letter: char| letter.is_whitespace() || ",.;:!?，。、；：！？".contains(letter)).trim_end().to_string()).unwrap_or_default();
+                // A pause's comma may only come after it.
                 if !text.is_empty() && (ends || text != current.told) {
                     // Counted from the last final words.
                     let from = result.as_ref().and_then(|result| result.start_time).unwrap_or(0.0) as f64;
@@ -285,6 +286,7 @@ mod tests {
             println!("{from:.2} to {to:.2}: {}", answer.transcript);
             assert!(ends.last().is_none_or(|last| *last <= from), "in order, without overlap");
             ends.push(to);
+            assert!(answer.transcript.starts_with(char::is_alphanumeric));
             let said = &mut said[(from >= long) as usize];
             *said = format!("{said} {}", answer.transcript);
         }
