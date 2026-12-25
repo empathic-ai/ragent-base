@@ -5,6 +5,7 @@ mod fusion;
 mod polyvoice;
 #[cfg(feature = "pyannote")]
 mod pyannote;
+mod room;
 mod store;
 mod timeline;
 mod worker;
@@ -14,6 +15,7 @@ pub use fusion::*;
 pub use polyvoice::*;
 #[cfg(feature = "pyannote")]
 pub use pyannote::*;
+pub use room::*;
 pub use store::*;
 pub use timeline::*;
 use tokio_util::sync::CancellationToken;
@@ -214,5 +216,7 @@ mod integration;
 #[cfg(feature = "bevy")]
 pub use integration::*;
 
+#[cfg(all(test, feature = "bevy"))]
+mod room_tests;
 #[cfg(test)]
 mod tests;
