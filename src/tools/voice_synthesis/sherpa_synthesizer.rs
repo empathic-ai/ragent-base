@@ -155,7 +155,7 @@ impl Synthesizer for SherpaSynthesizer {
                 });
             let _ = finished.send(result);
         });
-        Ok(Some(SynthesisStream { format, chunks, completion }))
+        Ok(Some(SynthesisStream { provider: "local", format, chunks, completion }))
     }
 
     async fn create_speech(

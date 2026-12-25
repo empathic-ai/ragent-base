@@ -58,8 +58,12 @@ pub trait Synthesizer: Send + Sync {
 }
 
 pub struct SynthesisStream {
+    /// Who makes the speech, for usage reports. "local" is this computer.
+    pub provider: &'static str,
     pub format: delune::AudioFormat,
     pub chunks: tokio::sync::mpsc::Receiver<Vec<i16>>,
+    /// Also comes if `chunks` is dropped early, as speech that nobody hears
+    /// may still cost.
     pub completion: tokio::sync::oneshot::Receiver<Result<SynthesisResult>>,
 }
 
