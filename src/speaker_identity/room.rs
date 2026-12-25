@@ -258,8 +258,9 @@ impl Room {
             if common == plain.len() && (plain.len() >= RUN || runs(&plain, &expected))
                 || plain.len() >= RUN && common as f32 >= 0.7 * plain.len() as f32 { return String::new(); }
             // Someone may speak right before or after it.
-            let long = |rest: &dyn Fn(usize) -> Vec<&str>| (RUN..=plain.len()).rev().find(|count| runs(&rest(*count), &expected)).unwrap_or(0);
-            let (before, after) = (long(&|count| plain[..count].to_vec()), long(&|count| plain[plain.len() - count..].to_vec()));
+            let size = plain.len();
+            let before = (RUN..=size).rev().find(|count| runs(&plain[..*count], &expected)).unwrap_or(0);
+            let after = (RUN..=size).rev().find(|count| runs(&plain[size - *count..], &expected)).unwrap_or(0);
             heard.truncate(heard.len() - after);
             heard.drain(..before.min(heard.len()));
         }
