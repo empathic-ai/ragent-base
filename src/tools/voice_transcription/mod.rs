@@ -61,6 +61,9 @@ pub trait Transcriber: Send + Sync {
         stream: Receiver<Bytes>,
         token: CancellationToken,
     ) -> Result<mpsc::UnboundedReceiver<Result<TranscriptionResponse>>>;
+
+    /// Who does it, for usage reports. "local" is this computer.
+    fn provider(&self) -> &'static str { "local" }
 }
 
 #[derive(Clone, Default)]

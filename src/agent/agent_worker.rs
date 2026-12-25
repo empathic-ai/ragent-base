@@ -50,6 +50,19 @@ pub struct AgentWorker {
     pub state: Arc<Mutex<AgentState>>,
 }
 
+/// Report what streamed speech cost, once that is known.
+async fn report_speech(
+    provider: &'static str,
+    completion: tokio::sync::oneshot::Receiver<Result<crate::tools::voice_synthesis::SynthesisResult>>,
+    usage: UsageReporter,
+) {
+    match completion.await {
+        Ok(Ok(result)) => usage.report(provider, MicroUsd::charge(result.cost), result.usage_quantity, result.usage_unit),
+        Ok(Err(error)) => tracing::warn!(%error, "Streaming speech synthesis failed"),
+        Err(error) => tracing::warn!(%error, "Streaming speech worker stopped"),
+    }
+}
+
 enum VoicePlayback {
     Cached(UserEvent),
     Stream(UserEvent, SynthesisStream, tokio::sync::oneshot::Sender<()>),
@@ -106,6 +119,30 @@ pub enum AgentTaskResult {
     Complete(String),
 }
 
+/// How well a [`TranscriberWorker`] can hear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hearing {
+    Starting,
+    Ok,
+    /// It can't, and tries again now and then.
+    Failed,
+    /// It was stopped.
+    Ended,
+}
+
+const TRANSCRIBER_RATE: u32 = 16_000;
+const RETRY_FIRST: Duration = Duration::from_millis(500);
+const RETRY_LONGEST: Duration = Duration::from_secs(30);
+/// Longer than any transcriber takes to answer.
+const TIMELINE_KEPT: Duration = Duration::from_secs(120);
+
+/// Said once, not at each try.
+fn tell_failure(hearing: &tokio::sync::watch::Sender<Hearing>, error: &anyhow::Error) {
+    if *hearing.borrow() == Hearing::Failed { return; }
+    tracing::error!(%error, "Speech can't be heard now; trying again");
+    hearing.send_replace(Hearing::Failed);
+}
+
 pub struct TranscriberWorker {
     pub token: CancellationToken,
     pub input_tx: tokio::sync::broadcast::Sender<Bytes>,
@@ -120,6 +157,9 @@ pub struct TranscriberWorker {
     speaker_usage: Option<Arc<std::sync::RwLock<UsageReporter>>>,
     /// Opt-in bounded diagnostic history; snapshots do not consume STT audio.
     pub audio_history: Option<delune::Replay>,
+    hearing: Option<tokio::sync::watch::Receiver<Hearing>>,
+    timeline: Arc<std::sync::Mutex<delune::Timeline>>,
+    speech_only: Option<Arc<str>>,
 }
 
 // Maximum read size, not a timer: short reads are forwarded immediately.
@@ -153,6 +193,9 @@ impl TranscriberWorker {
             audio_input: None,
             audio_input_task: None,
             audio_history: None,
+            hearing: None,
+            timeline: Arc::new(std::sync::Mutex::new(delune::Timeline::new(TRANSCRIBER_RATE, TIMELINE_KEPT))),
+            speech_only: None,
         }
     }
     pub async fn new(
@@ -171,92 +214,114 @@ impl TranscriberWorker {
     ) -> Self {
         #[cfg(not(feature = "server"))]
         #[cfg(not(target_arch = "wasm32"))]
-        let mut transcriber = WhisperTranscriber::new();
+        let transcriber = WhisperTranscriber::new();
         #[cfg(not(feature = "server"))]
         #[cfg(target_arch = "wasm32")]
-        let mut transcriber = web_speech_transcriber::WebSpeechTranscriber::new();
+        let transcriber = web_speech_transcriber::WebSpeechTranscriber::new();
         #[cfg(feature = "server")]
-        let mut transcriber = DeepgramTranscriber::new_from_env();
+        let transcriber = DeepgramTranscriber::new_from_env();
 
-        //let (input_tx, mut input_rx) = tokio::sync::broadcast::channel::<UserEvent>(32);
-        //let (output_tx, mut output_rx) = tokio::sync::broadcast::channel::<UserEvent>(32);
+        Self::new_with_transcriber(Box::new(transcriber), usage, move |heard| {
+            let speaker = heard
+                .diarization_label
+                .clone()
+                .or_else(|| heard.speaker.map(|speaker| speaker.to_string()))
+                .unwrap_or_else(|| "Unknown".to_string());
 
-        let (transcriber_input_tx, transcriber_input_rx) =
+            let text = if user_id.is_none() {
+                format!("[Speaker:{}] {}", speaker, heard.transcript)
+            } else {
+                heard.transcript
+            };
+
+            info!(
+                "Got transcript result for user ({:#}): '{}'",
+                user_id.clone().unwrap_or_default(),
+                text
+            );
+            // Without anyone to hear it, there is nothing to do.
+            let _ = output_tx.send(UserEvent::new(user_id.unwrap_or_default(), space_id, SpeakEvent { text }));
+        })
+    }
+
+    /// Listen with any transcriber. `on_words` gets what was said, once it is
+    /// final. A transcriber that stops or fails is started again, and
+    /// [`hearing`](Self::hearing) tells how it goes.
+    pub fn new_with_transcriber(
+        mut transcriber: Box<dyn Transcriber>,
+        usage: UsageReporter,
+        mut on_words: impl FnMut(TranscriptionResponse) + Send + 'static,
+    ) -> Self {
+        let (transcriber_input_tx, _) =
             tokio::sync::broadcast::channel::<Bytes>(TRANSCRIBER_QUEUE_CHUNKS);
-
         let token = CancellationToken::new();
+        let (hearing_tx, hearing) = tokio::sync::watch::channel(Hearing::Starting);
+        let timeline = Arc::new(std::sync::Mutex::new(delune::Timeline::new(TRANSCRIBER_RATE, TIMELINE_KEPT)));
 
         let _token = token.clone();
         let _usage = usage.clone();
-        //let _output_tx = output_tx.clone();
+        let _timeline = timeline.clone();
+        // Weak, so that listening ends once nobody can send sound any more.
+        // The first start waits for no one.
+        let _input_tx = transcriber_input_tx.downgrade();
+        let mut input_rx = Some((transcriber_input_tx.subscribe(), 0));
 
         tokio::task::spawn(async move {
-            //println!("Starting transcriber.");
-
-            // Without a working transcriber (no key, say) the agent can't hear, but still runs.
-            let mut transcriber_output_rx = match transcriber
-                .transcribe_stream(16000, transcriber_input_rx, _token.clone())
-                .await
-            {
-                Ok(output) => output,
-                Err(error) => {
-                    tracing::error!(%error, "This agent can't hear speech");
-                    return;
-                }
-            };
-
-            // Using Handle::block_on to run async code in the new thread.
-            while let Some(ev) = transcriber_output_rx.next().await {
-                //let _space_id = _space_id.clone();
-                if _token.is_cancelled() {
-                    continue;
-                }
-
-                match ev {
-                    Ok(ev) => {
-                        if !_usage.is_available() {
-                            continue;
-                        }
-                        _usage.report(
-                            "deepgram",
-                            MicroUsd::charge(ev.estimated_cost),
-                            ev.usage_quantity,
-                            ev.usage_unit.clone(),
-                        );
-                        if !ev.transcript.trim_start().trim_end().is_empty() {
-                            //println!("Sending transcription result to agent!");
-
-                            let speaker = ev
-                                .diarization_label
-                                .clone()
-                                .or_else(|| ev.speaker.map(|speaker| speaker.to_string()))
-                                .unwrap_or_else(|| "Unknown".to_string());
-
-                            let text = if user_id.is_none() {
-                                format!("[Speaker:{}] {}", speaker, ev.transcript)
-                            } else {
-                                ev.transcript
+            let mut wait = RETRY_FIRST;
+            loop {
+                let (input_rx, sent_before) = match input_rx.take() {
+                    Some(input) => input,
+                    None => {
+                        let Some(input_tx) = _input_tx.upgrade() else { break };
+                        // Both at once, so that positions stay right.
+                        let timeline = _timeline.lock().expect("timeline lock poisoned");
+                        (input_tx.subscribe(), timeline.sent())
+                    }
+                };
+                let problem = match transcriber.transcribe_stream(TRANSCRIBER_RATE, input_rx, _token.clone()).await {
+                    Ok(mut heard) => {
+                        // After a failure, only words show that it hears again.
+                        if *hearing_tx.borrow() == Hearing::Starting { hearing_tx.send_replace(Hearing::Ok); }
+                        let started = std::time::Instant::now();
+                        let mut problem = None;
+                        while let Some(heard) = heard.next().await {
+                            if _token.is_cancelled() { break; }
+                            let mut heard = match heard {
+                                Ok(heard) => heard,
+                                // It may still go on by itself, as Deepgram does.
+                                Err(error) => {
+                                    tell_failure(&hearing_tx, &error);
+                                    problem = Some(error);
+                                    continue;
+                                }
                             };
-
-                            info!(
-                                "Got transcript result for user ({:#}): '{}'",
-                                user_id.clone().unwrap_or_default(),
-                                text
+                            problem = None;
+                            if *hearing_tx.borrow() != Hearing::Ok { hearing_tx.send_replace(Hearing::Ok); }
+                            if !_usage.is_available() { continue; }
+                            _usage.report(
+                                transcriber.provider(),
+                                MicroUsd::charge(heard.estimated_cost),
+                                heard.usage_quantity,
+                                heard.usage_unit.clone(),
                             );
-                            output_tx
-                                .send(UserEvent::new(
-                                    user_id.unwrap_or_default(),
-                                    space_id,
-                                    SpeakEvent { text: text },
-                                ))
-                                .expect("Failed to send speak event");
+                            heard.stream_start_sample = heard.stream_start_sample.map(|start| start + sent_before);
+                            if !heard.transcript.trim().is_empty() { on_words(heard); }
                         }
+                        // One that worked for a while may be tried again at once.
+                        if started.elapsed() >= RETRY_LONGEST { wait = RETRY_FIRST; }
+                        problem
                     }
-                    Err(err) => {
-                        panic!("Transcription error: {}", err)
-                    }
+                    Err(error) => Some(error),
+                };
+                if _token.is_cancelled() || _input_tx.upgrade().is_none() { break; }
+                match problem {
+                    Some(error) => tell_failure(&hearing_tx, &error),
+                    None => { tracing::debug!("The transcriber stopped; starting it again"); }
                 }
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RETRY_LONGEST);
             }
+            hearing_tx.send_replace(Hearing::Ended);
         });
 
         Self {
@@ -272,9 +337,21 @@ impl TranscriberWorker {
             ))]
             speaker_usage: None,
             audio_history: None,
-            //output_rx: output_rx
+            hearing: Some(hearing),
+            timeline,
+            speech_only: None,
         }
     }
+
+    /// Whether it can hear, and each change of that.
+    pub fn hearing(&self) -> Option<tokio::sync::watch::Receiver<Hearing>> { self.hearing.clone() }
+
+    /// Where the sound that was sent came from, for the times of what is heard.
+    pub fn timeline(&self) -> Arc<std::sync::Mutex<delune::Timeline>> { self.timeline.clone() }
+
+    /// Send on only speech, so that silence costs nothing. `source` names the
+    /// microphone. For the next [`set_audio_input`](Self::set_audio_input).
+    pub fn only_speech(&mut self, source: impl Into<Arc<str>>) { self.speech_only = Some(source.into()); }
 
     pub fn set_audio_input(&mut self, audio_input: AudioInput) {
         if let Some(task) = self.audio_input_task.take() {
@@ -287,6 +364,32 @@ impl TranscriberWorker {
         self.audio_input = Some(audio_input);
 
         info!("Starting audio input task for transcriber.");
+
+        if let Some(name) = self.speech_only.clone() {
+            let mut source = _audio_input.into_source(TRANSCRIBER_CHUNK_DURATION).latest(Duration::from_millis(500)).timed(name);
+            let mut gate = delune::SpeechGate::default();
+            let timeline = self.timeline.clone();
+            self.audio_history = None;
+            self.audio_input_task = Some(tokio::task::spawn(async move {
+                loop {
+                    let chunk = match source.read() {
+                        Ok(chunk) => chunk,
+                        Err(error) => { warn!("Microphone source failed: {error}"); break; }
+                    };
+                    let Some(chunk) = chunk else { tokio::time::sleep(Duration::from_millis(5)).await; continue; };
+                    // It is still read, so that old words don't come later.
+                    if !usage.is_available() { gate = delune::SpeechGate::default(); continue; }
+                    for chunk in gate.pass(chunk) {
+                        let mut timeline = timeline.lock().expect("timeline lock poisoned");
+                        timeline.add(&chunk);
+                        // While the transcriber starts again, nobody hears this.
+                        let _ = input_tx.send(Bytes::from(delune::encode_pcm16(&chunk.samples)));
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }));
+            return;
+        }
 
         use delune::{AudioRead, AudioSource, AudioSourceExt, encode_pcm16};
         let source = _audio_input
@@ -414,6 +517,7 @@ impl ChatCompletionResponseWorker {
         let task_configs = self.config.task_configs_by_name.values().cloned().collect();
 
         info!(space = %self.space_id, "Chat completion started");
+        self.chat_completer.report_unread_to(self.usage.clone());
 
         let mut stream = self
             .chat_completer
@@ -813,6 +917,63 @@ mod tests {
             response_trigger(space_id, false, true),
             ResponseTrigger::None
         );
+    }
+
+    /// Gives each stream it is asked for the next of its answers, and says how
+    /// much sound it got.
+    struct Script {
+        answers: std::collections::VecDeque<Result<Vec<Result<TranscriptionResponse>>>>,
+        got: tokio::sync::mpsc::UnboundedSender<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for Script {
+        async fn transcribe_stream(
+            &mut self, _: u32, mut stream: tokio::sync::broadcast::Receiver<Bytes>, _: CancellationToken,
+        ) -> Result<futures::channel::mpsc::UnboundedReceiver<Result<TranscriptionResponse>>> {
+            let (output, heard) = futures::channel::mpsc::unbounded();
+            let last = self.answers.len() <= 1;
+            for answer in self.answers.pop_front().unwrap_or_else(|| Ok(Vec::new()))? {
+                let _ = output.unbounded_send(answer);
+            }
+            let got = self.got.clone();
+            if last {
+                tokio::spawn(async move {
+                    let _output = output;
+                    while let Ok(sound) = stream.recv().await { let _ = got.send(sound.len()); }
+                });
+            }
+            Ok(heard)
+        }
+    }
+
+    fn said(text: &str) -> Result<TranscriptionResponse> {
+        Ok(TranscriptionResponse { transcript: text.into(), stream_start_sample: Some(0), is_final: true, ..Default::default() })
+    }
+
+    #[tokio::test]
+    async fn a_transcriber_that_fails_is_started_again() {
+        let (got, _got) = tokio::sync::mpsc::unbounded_channel();
+        let (words, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let script = Script {
+            answers: [
+                Err(anyhow::anyhow!("no key")),
+                Ok(vec![said("one"), Err(anyhow::anyhow!("cut off"))]),
+                Ok(vec![said("two"), said("  ")]),
+            ].into(),
+            got,
+        };
+        let worker = TranscriberWorker::new_with_transcriber(
+            Box::new(script), UsageReporter::disabled(), move |heard| { let _ = words.send(heard.transcript); },
+        );
+        let mut hearing = worker.hearing().unwrap();
+        let wait = Duration::from_secs(10);
+        tokio::time::timeout(wait, hearing.wait_for(|hearing| *hearing == Hearing::Failed)).await.unwrap().unwrap();
+        assert_eq!(tokio::time::timeout(wait, heard.recv()).await.unwrap().unwrap(), "one");
+        assert_eq!(tokio::time::timeout(wait, heard.recv()).await.unwrap().unwrap(), "two");
+        tokio::time::timeout(wait, hearing.wait_for(|hearing| *hearing == Hearing::Ok)).await.unwrap().unwrap();
+        assert!(heard.try_recv().is_err());
+        worker.token.cancel();
     }
 
     #[tokio::test]
@@ -1797,9 +1958,16 @@ impl AgentWorker {
                 let user_ev = match playback {
                     VoicePlayback::Cached(event) => event,
                     VoicePlayback::Stream(event, mut stream, finished) => {
-                        let Some(context_id) = event.context_id.clone() else { continue; };
+                        // Also speech that is never played, or is talked over, is paid for.
+                        let usage = _state.lock().await.usage.clone();
+                        let settle = report_speech(stream.provider, stream.completion, usage);
+                        let Some(context_id) = event.context_id.clone() else { tokio::spawn(settle); continue; };
                         if !_state.lock().await.is_context_running(context_id.clone()) {
+                            tokio::spawn(settle);
                             continue;
+                        }
+                        if let Some(speech) = SpeakEvent::from_reflect(&event.ev) {
+                            _state.lock().await.new_message(event.space_id.clone(), MessageRole::assistant, Content::Text(speech.text.clone()));
                         }
                         let targets = _state.lock().await.speaker_targets(&event.space_id);
                         let mut converters: HashMap<_, _> = targets
@@ -1817,16 +1985,14 @@ impl AgentWorker {
                             .collect();
                         if converters.is_empty() {
                             tracing::warn!(?stream.format, "No speaker sink can accept streaming speech");
+                            tokio::spawn(settle);
                             continue;
                         }
                         let context_token = {
                             let state = _state.lock().await;
                             state.context_token(context_id.clone())
                         };
-                        let Some(context_token) = context_token else { continue; };
-                        if let Some(speech) = SpeakEvent::from_reflect(&event.ev) {
-                            _state.lock().await.new_message(event.space_id.clone(), MessageRole::assistant, Content::Text(speech.text.clone()));
-                        }
+                        let Some(context_token) = context_token else { tokio::spawn(settle); continue; };
                         let mut cancelled = false;
                         let mut dispatch_at = Instant::now();
                         loop {
@@ -1876,15 +2042,7 @@ impl AgentWorker {
                             }
                         }
                         drop(stream.chunks);
-                        if !cancelled {
-                            match stream.completion.await {
-                                Ok(Ok(result)) => {
-                                    _state.lock().await.usage.report("local", MicroUsd::charge(result.cost), result.usage_quantity, result.usage_unit);
-                                }
-                                Ok(Err(error)) => tracing::warn!(%error, "Streaming speech synthesis failed"),
-                                Err(error) => tracing::warn!(%error, "Streaming speech worker stopped"),
-                            }
-                        }
+                        if cancelled { tokio::spawn(settle); } else { settle.await; }
                         let _ = finished.send(());
                         continue;
                     }
@@ -2169,11 +2327,14 @@ impl AgentWorker {
                                 .unwrap_or_else(|| default_synthesizer.clone());
                             match synthesizer.create_speech_stream(emotion.clone(), voice_name.clone(), speech_text.clone()).await {
                                 Ok(Some(stream)) => {
+                                    let is_local = stream.provider == "local";
                                     let (finished, playback_done) = tokio::sync::oneshot::channel();
                                     if voice_tx.send(VoicePlayback::Stream(user_ev.clone(), stream, finished)).await.is_err() {
                                         break;
                                     }
-                                    let _ = playback_done.await;
+                                    // This computer makes one sentence at a time. Elsewhere the
+                                    // next one is made while this one plays, so no gap is heard.
+                                    if is_local { let _ = playback_done.await; }
                                     continue;
                                 }
                                 Ok(None) => {}

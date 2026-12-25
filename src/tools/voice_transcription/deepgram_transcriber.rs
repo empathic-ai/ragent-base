@@ -51,6 +51,9 @@ fn deepgram_cost(duration_seconds: f32) -> Decimal {
     Decimal::from_f32(duration_seconds.max(0.0) / 60.0 * cost_per_minute).unwrap_or_default()
 }
 
+/// How many tries in a row may fail before it is told.
+const FAILURES_TOLD: u32 = 3;
+
 enum DeepgramEvent {
     Flux(FluxResponse),
     Standard(StreamResponse),
@@ -85,6 +88,8 @@ impl DeepgramTranscriber {
 
 #[async_trait]
 impl Transcriber for DeepgramTranscriber {
+    fn provider(&self) -> &'static str { "deepgram" }
+
     async fn transcribe_stream(
         &mut self,
         sample_rate: u32,
@@ -106,6 +111,7 @@ impl Transcriber for DeepgramTranscriber {
             let _token = token.clone();
 
             tokio::task::spawn(async move {
+                let mut failures = 0;
                 loop {
                     let _token = _token.clone();
                     if _token.is_cancelled() {
@@ -291,6 +297,7 @@ impl Transcriber for DeepgramTranscriber {
 
                         match results {
                             Ok(mut results) => {
+                                failures = 0;
                                 info!(
                                     "Deepgram connected in {:?} (PCM16 mono, {} Hz)",
                                     connect_started.elapsed(),
@@ -452,6 +459,11 @@ impl Transcriber for DeepgramTranscriber {
                             }
                             Err(err) => {
                                 warn!("Failed to get Deepgram transcription: {}", err);
+                                // It goes on trying; this only tells whoever listens.
+                                failures += 1;
+                                if failures == FAILURES_TOLD {
+                                    let _ = async_tx.send(Err(anyhow!("Deepgram can't be reached: {err}"))).await;
+                                }
                                 forward_task.abort();
                                 let _ = forward_task.await;
                                 tokio::select! {
