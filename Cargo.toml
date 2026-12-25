@@ -19,6 +19,9 @@ bevy = ["bevy_reflect", "dep:bevy", "ragent_core/bevy", "common/bevy", "flux/bev
 candle = ["candle-core", "candle-nn", "candle-transformers", "hf-hub", "symphonia", "async-stream", "tokenizers", "dep:image", "dep:tracing-chrome", "dep:tracing-subscriber"]
 local-ai = ["sherpa", "llama-cpp"]
 sherpa = ["dep:sherpa-onnx", "tokio"]
+# As a library of its own beside the program: for programs that also have WebRTC,
+# whose protobuf is the same as the one in Sherpa.
+sherpa-shared = ["sherpa", "sherpa-onnx/shared"]
 llama-cpp = ["dep:llama-cpp-2", "tokio"]
 llama-cpp-android = ["llama-cpp", "llama-cpp-2/android-shared-stdcxx"]
 llama-cpp-metal = ["llama-cpp", "llama-cpp-2/metal"]
@@ -92,7 +95,8 @@ tracing-subscriber = { version = "0.3.18", optional = true }
 rand = "0.8.5"
 byteorder = "1.5.0"
 symphonia = { version = "0.5.4", default-features = false, optional = true }
-sherpa-onnx = { version = "1.13.8", default-features = false, features = ["static"], optional = true }
+# Static, unless `sherpa-shared` is on.
+sherpa-onnx = { version = "1.13.8", default-features = false, optional = true }
 llama-cpp-2 = { version = "0.1.157", default-features = false, features = ["common", "sampler"], optional = true }
 
 [target.'cfg(all(not(target_arch = "xtensa"), not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
