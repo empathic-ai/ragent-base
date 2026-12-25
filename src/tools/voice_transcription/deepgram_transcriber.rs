@@ -41,6 +41,7 @@ use common::prelude::*;
 pub struct DeepgramTranscriber {
     languages: Vec<String>,
     diarize: bool,
+    unfinished: bool,
 }
 
 fn deepgram_cost(duration_seconds: f32) -> Decimal {
@@ -74,6 +75,12 @@ async fn cancelled(token: &CancellationToken) {
 }
 
 impl DeepgramTranscriber {
+    /// Also give out what is still being said, with `is_final: false`. Each
+    /// such answer takes the place of the one before, and costs nothing.
+    pub fn with_unfinished(mut self) -> Self {
+        self.unfinished = true;
+        self
+    }
     pub fn with_diarization(mut self, enabled: bool) -> Self {
         self.diarize = enabled;
         self
@@ -82,6 +89,7 @@ impl DeepgramTranscriber {
         DeepgramTranscriber {
             languages: vec!["en".to_string()],
             diarize: true,
+            unfinished: false,
         }
     }
 }
@@ -97,6 +105,7 @@ impl Transcriber for DeepgramTranscriber {
         token: CancellationToken,
     ) -> Result<mpsc::UnboundedReceiver<Result<TranscriptionResponse>>> {
         let diarize = self.diarize;
+        let unfinished = self.unfinished;
         // If only one language is supported, use Deepgram's streaming mode (which don't support language detection)
         // Otherwise, use Deepgram's non-streaming mode
         if self.languages.len() == 1 {
@@ -394,6 +403,16 @@ impl Transcriber for DeepgramTranscriber {
                                                             connect_started.elapsed()
                                                         );
                                                         if !is_final {
+                                                            if unfinished {
+                                                                async_tx.send(Ok(TranscriptionResponse {
+                                                                    session_id: Some(session_id.clone()),
+                                                                    stream_start_sample: clock_valid.load(std::sync::atomic::Ordering::SeqCst).then_some(stream_start),
+                                                                    transcript: alternative.transcript.clone(),
+                                                                    start_seconds: Some(start),
+                                                                    end_seconds: Some(start + duration),
+                                                                    ..Default::default()
+                                                                })).await;
+                                                            }
                                                             continue;
                                                         }
                                                         let grouped = group_words_by_speaker(

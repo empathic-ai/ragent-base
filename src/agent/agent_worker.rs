@@ -75,6 +75,19 @@ enum ResponseTrigger {
     Settled(Id),
 }
 
+/// The next one, or none once nobody can send any more. A slow listener misses
+/// the oldest, and must go on with the rest instead of never hearing again.
+async fn next_event<T: Clone>(events: &mut tokio::sync::broadcast::Receiver<T>) -> Option<T> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match events.recv().await {
+            Ok(event) => return Some(event),
+            Err(RecvError::Lagged(missed)) => warn!("An agent was too slow and missed {missed} events"),
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
 fn response_trigger(space_id: Id, is_speech: bool, is_image: bool) -> ResponseTrigger {
     if is_image {
         ResponseTrigger::None
@@ -245,7 +258,7 @@ impl TranscriberWorker {
     }
 
     /// Listen with any transcriber. `on_words` gets what was said, once it is
-    /// final. A transcriber that stops or fails is started again, and
+    /// final, and before that if the transcriber gives it (`is_final` tells). A transcriber that stops or fails is started again, and
     /// [`hearing`](Self::hearing) tells how it goes.
     pub fn new_with_transcriber(
         mut transcriber: Box<dyn Transcriber>,
@@ -382,6 +395,7 @@ impl TranscriberWorker {
                     for chunk in gate.pass(chunk) {
                         let mut timeline = timeline.lock().expect("timeline lock poisoned");
                         timeline.add(&chunk);
+                        timeline.noise = gate.noise();
                         // While the transcriber starts again, nobody hears this.
                         let _ = input_tx.send(Bytes::from(delune::encode_pcm16(&chunk.samples)));
                     }
@@ -1314,6 +1328,15 @@ mod tests {
         assert!(emitted_speech(&mut output_rx).await.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_slow_agent_hears_on() {
+        let (sender, mut events) = tokio::sync::broadcast::channel(2);
+        for event in 0..5 { sender.send(event).unwrap(); }
+        assert_eq!((next_event(&mut events).await, next_event(&mut events).await), (Some(3), Some(4)));
+        drop(sender);
+        assert_eq!(next_event(&mut events).await, None);
+    }
+
     #[test]
     fn messages_from_different_speakers_are_not_merged() {
         let mut messages = vec![ChatCompletionMessage {
@@ -1894,18 +1917,16 @@ impl AgentWorker {
 
         tokio::task::spawn(async move {
             //Self::get_some_response(_state.clone()).await.expect("Failed to get first response!");
-            while let Ok(ev) = _input_rx.recv().await {
+            while let Some(ev) = next_event(&mut _input_rx).await {
                 //if let Some(UserEventType::SpeakBytesEvent(args)) = ev.user_event_type {
                 //println!("Received audio: {}", args.data.len());
                 //    _state.lock().await.space_transcribers.get(k)
                 //    transcriber_input_tx.send(Bytes::from_iter(args.data)).unwrap();
                 //} else {
-                    let response_trigger = _state
-                    .lock()
-                    .await
-                    .process_input_event(ev)
-                    .await
-                        .expect("Failed to process user event!");
+                    let response_trigger = match _state.lock().await.process_input_event(ev).await {
+                        Ok(trigger) => trigger,
+                        Err(error) => { tracing::error!(%error, "An agent couldn't take in an event"); continue; }
+                    };
                     if let ResponseTrigger::Immediate(space_id) | ResponseTrigger::Settled(space_id) = response_trigger {
                         let settled = matches!(response_trigger, ResponseTrigger::Settled(_));
                         let (turn_id, cancellation) = {
@@ -2276,7 +2297,7 @@ impl AgentWorker {
             let default_synthesizer: Arc<dyn Synthesizer> =
                 Arc::new(ElevenLabsSynthesizer::new_from_env());
 
-            while let Ok(user_ev) = input_rx.recv().await {
+            while let Some(user_ev) = next_event(&mut input_rx).await {
                 let _space_id = user_ev.space_id.clone();
 
                 let ev_description = user_ev.get_event_description().unwrap();
