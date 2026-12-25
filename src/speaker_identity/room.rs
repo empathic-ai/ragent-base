@@ -186,15 +186,10 @@ impl Room {
 
     /// One or more turns, all from the best microphone, and lines of others
     /// that it has no words of.
-    fn settle(&mut self, mut group: Vec<Line>) -> Vec<Turn> {
-        group.sort_by_key(|line| line.start);
+    fn settle(&mut self, group: Vec<Line>) -> Vec<Turn> {
         // Given out already, and this one is late.
-        group.retain(|line| {
-            !self.given.iter().any(|turn| {
-                let given = Line { source: turn.source.clone(), span: turn.span, start: turn.start, end: turn.end, text: turn.text.clone(), clear: turn.clear, voice: turn.who.clone() };
-                self.is_repeat(line, &given)
-            })
-        });
+        let mut group: Vec<Line> = group.into_iter().filter_map(|line| self.not_given(line)).collect();
+        group.sort_by_key(|line| line.start);
         let Some(first) = group.first().map(|line| line.start) else { return Vec::new() };
         // How clear each is, by the words that it has.
         let mut clear: BTreeMap<Arc<str>, (f32, f32)> = BTreeMap::new();
@@ -227,6 +222,25 @@ impl Room {
         if let Some(end) = turns.iter().map(|turn| turn.end).max() { self.last = Some((best, end)); }
         self.given.extend(turns.iter().cloned());
         turns
+    }
+
+    /// What a line has that wasn't given out yet. Another microphone may have
+    /// caught only a word of it, and been faster.
+    fn not_given(&self, mut line: Line) -> Option<Line> {
+        for turn in &self.given {
+            let given = Line { source: turn.source.clone(), span: turn.span, start: turn.start, end: turn.end, text: turn.text.clone(), clear: turn.clear, voice: turn.who.clone() };
+            if !self.is_repeat(&line, &given) { continue; }
+            if part_of(&line.text, &given.text) >= self.config.same_words { return None; }
+            let (heard, told) = (words(&line.text), words(&given.text));
+            let plain: Vec<&str> = heard.iter().map(|(_, word)| word.as_str()).collect();
+            let told: Vec<&str> = told.iter().map(|(_, word)| word.as_str()).collect();
+            let size = plain.len();
+            let before = (1..size).rev().find(|count| runs(&plain[..*count], &told)).unwrap_or(0);
+            let after = (1..size - before).rev().find(|count| runs(&plain[size - *count..], &told)).unwrap_or(0);
+            if before > 0 { line.start = line.start.max(given.end).min(line.end); }
+            line.text = heard[before..size - after].iter().map(|(word, _)| word.as_str()).collect::<Vec<_>>().join(" ");
+        }
+        Some(line)
     }
 
     /// The surest answer that any of the microphones has.

@@ -238,8 +238,21 @@ fn people_who_talk_at_once_both_stay() {
         Phrase { voice: 1, start: 1.3, text: "did you see that huge dog" },
     ];
     let phones = vec![phone("ana's", (0.3, 0.1), Some("ana")), phone("ben's", (2.8, 0.1), Some("ben"))];
-    let score = check(&Scene { voices: vec![ANA, BEN], phones, script, known: false, echo: 0.1 });
-    assert_eq!(score.turns.iter().map(|turn| &*turn.source).collect::<Vec<_>>(), ["ana's", "ben's"]);
+    let turns = play(&Scene { voices: vec![ANA, BEN], phones, script, known: false, echo: 0.1 }).turns;
+    // Ben's phone catches Ana's first word before Ben begins, and is done with
+    // it before Ana is. So it comes on its own, but nothing is lost or twice.
+    assert_eq!(texts(turns), pairs(&[("ben's", "shall"), ("ana's", "we cook something warm tonight"), ("ben's", "did you see that huge dog")]));
+}
+
+#[test]
+fn a_piece_that_came_first_does_not_hide_the_rest() {
+    let (mut room, base) = two();
+    let at = |ms| base + Duration::from_millis(ms);
+    room.hear(line("b", base, 0, 300, "shall", 10.0), at(400));
+    room.hear(line("b", base, 1_700, 2_000, "tonight", 10.0), at(2_100));
+    assert_eq!(texts(room.turns(at(2_900))), pairs(&[("b", "shall"), ("b", "tonight")]));
+    room.hear(line("a", base, 0, 2_000, "Shall we cook, tonight?", 20.0), at(3_000));
+    assert_eq!(texts(room.turns(at(3_800))), pairs(&[("a", "we cook,")]));
 }
 
 #[test]
