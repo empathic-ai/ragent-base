@@ -191,6 +191,11 @@ pub trait ChatCompleter: Send + Sync + DynClone {
     fn set_web_access(&mut self, _web: WebAccess) -> Result<()> {
         anyhow::bail!("This chat completer cannot use the web")
     }
+
+    /// Where to report what a reply cost if nobody reads it to its end, such
+    /// as when a person talks over it. The cost of a reply that is read to its
+    /// end is in the reply.
+    fn report_unread_to(&mut self, _usage: crate::usage::UsageReporter) {}
 }
 
 dyn_clone::clone_trait_object!(ChatCompleter);

@@ -2,10 +2,13 @@ use super::{ChatCompleter, ChatCompletionMessage, ChatCompletionResponse, Conten
 use crate::prelude::TaskConfig;
 use anyhow::{Result, anyhow, bail, ensure};
 use async_trait::async_trait;
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt, stream};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use std::{env, pin::Pin};
+use std::{collections::VecDeque, env, pin::Pin};
+
+use crate::usage::UsageReporter;
+use ragent_core::money::MicroUsd;
 
 /// Most requests for one reply: a long web search can pause and be continued.
 const MAX_ROUNDS: usize = 4;
@@ -19,6 +22,7 @@ pub struct ClaudeChatCompleter {
     pub output_schema: Option<Value>,
     pub effort: Option<String>,
     pub web: Option<WebAccess>,
+    unread: Option<UsageReporter>,
 }
 
 impl ClaudeChatCompleter {
@@ -31,6 +35,7 @@ impl ClaudeChatCompleter {
             output_schema: None,
             effort: None,
             web: None,
+            unread: None,
         }
     }
 
@@ -61,13 +66,13 @@ impl ClaudeChatCompleter {
         self
     }
 
-    async fn send(&self, body: &Value) -> Result<(u16, Value)> {
+    async fn post(&self, body: &Value) -> Result<reqwest::Response> {
         // Never forward the API key across redirects.
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(300))
             .build()?;
-        let response = client
+        client
             .post(format!(
                 "{}/v1/messages",
                 self.base_url.trim_end_matches('/')
@@ -78,7 +83,11 @@ impl ClaudeChatCompleter {
             .json(body)
             .send()
             .await
-            .map_err(|_| anyhow!("Claude request failed"))?;
+            .map_err(|_| anyhow!("Claude request failed"))
+    }
+
+    async fn send(&self, body: &Value) -> Result<(u16, Value)> {
+        let response = self.post(body).await?;
         let status = response.status();
         let reply = if status.is_success() {
             response
@@ -346,6 +355,130 @@ fn parse_reply(status: u16, body: &Value, structured: bool) -> Result<String> {
     Ok(text)
 }
 
+/// A reply while it is being written. Its words come one by one, and its cost
+/// once, at the end and before any error. Whoever stops reading earlier has
+/// the cost so far reported instead.
+struct Reading<S> {
+    bytes: S,
+    line: Vec<u8>,
+    /// The model and usage, as a whole reply would have them.
+    reply: Value,
+    letters: usize,
+    out: VecDeque<Result<ChatCompletionResponse>>,
+    is_over: bool,
+    unread: Option<UsageReporter>,
+}
+
+impl<S, B> Reading<S>
+where
+    S: Stream<Item = reqwest::Result<B>> + Unpin + Send,
+    B: AsRef<[u8]>,
+{
+    fn new(bytes: S, unread: Option<UsageReporter>) -> Self {
+        Self { bytes, line: Vec::new(), reply: Value::Null, letters: 0, out: VecDeque::new(), is_over: false, unread }
+    }
+
+    fn into_stream(self) -> impl Stream<Item = Result<ChatCompletionResponse>> {
+        stream::unfold(self, |mut this| async move {
+            loop {
+                if let Some(next) = this.out.pop_front() { return Some((next, this)); }
+                if this.is_over { return None; }
+                match this.bytes.next().await {
+                    Some(Ok(bytes)) => this.take(bytes.as_ref()),
+                    _ => this.finish(Some(anyhow!("Claude's reply broke off"))),
+                }
+            }
+        })
+    }
+}
+
+impl<S> Reading<S> {
+    /// Events can be split anywhere, also within a letter.
+    fn take(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            if self.is_over { return; }
+            if *byte != b'\n' { self.line.push(*byte); continue; }
+            let line = std::mem::take(&mut self.line);
+            let Some(data) = line.strip_prefix(b"data:") else { continue };
+            match serde_json::from_slice::<Value>(data) {
+                Ok(event) => self.hear(event),
+                Err(_) => self.finish(Some(anyhow!("Invalid Claude response"))),
+            }
+        }
+    }
+
+    fn hear(&mut self, mut event: Value) {
+        match event["type"].as_str() {
+            Some("message_start") => self.reply = event["message"].take(),
+            Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                let words = event["delta"]["text"].as_str().unwrap_or_default().to_string();
+                if words.is_empty() { return; }
+                self.letters += words.chars().count();
+                self.out.push_back(Ok(self.part(words, 0, Decimal::ZERO)));
+            }
+            Some("message_delta") => {
+                self.reply["stop_reason"] = event["delta"]["stop_reason"].take();
+                // Counts are totals so far, and those that didn't change are left out.
+                if let Some(counts) = event["usage"].as_object_mut() {
+                    for (name, count) in std::mem::take(counts) { self.reply["usage"][name] = count; }
+                }
+            }
+            Some("message_stop") => {
+                let error = match self.reply["stop_reason"].as_str() {
+                    Some("refusal") => Some(anyhow!("Claude declined this request")),
+                    Some("max_tokens") => Some(anyhow!("Claude's reply was cut off")),
+                    _ if self.letters == 0 => Some(anyhow!("Claude returned no text")),
+                    _ => None,
+                };
+                self.finish(error);
+            }
+            Some("error") => self.finish(Some(anyhow!("Claude's reply broke off"))),
+            // Thinking, pings, and what may be added later.
+            _ => {}
+        }
+    }
+
+    fn part(&self, completion: String, tokens: u64, estimated_cost: Decimal) -> ChatCompletionResponse {
+        ChatCompletionResponse {
+            completion,
+            model: self.reply["model"].as_str().unwrap_or_default().into(),
+            estimated_cost,
+            usage_quantity: tokens as f32,
+            usage_unit: "tokens".into(),
+            pages: Vec::new(),
+        }
+    }
+
+    /// What was used. If the end is missing, the words that came are counted
+    /// as four letters each.
+    fn used(&self) -> (u64, Decimal) {
+        let mut reply = self.reply.clone();
+        if reply.is_object() && reply["stop_reason"].is_null() {
+            let counted = reply["usage"]["output_tokens"].as_u64().unwrap_or_default();
+            reply["usage"]["output_tokens"] = json!(counted.max(self.letters.div_ceil(4) as u64));
+        }
+        usage(&reply)
+    }
+
+    fn finish(&mut self, error: Option<anyhow::Error>) {
+        self.is_over = true;
+        let (tokens, cost) = self.used();
+        if tokens > 0 { self.out.push_back(Ok(self.part(String::new(), tokens, cost))); }
+        self.out.extend(error.map(Err));
+    }
+}
+
+impl<S> Drop for Reading<S> {
+    fn drop(&mut self) {
+        // Once it is over, the cost was in the reply, unless that part of it
+        // was never read.
+        let is_read = self.is_over && !self.out.iter().flatten().any(|part| part.usage_quantity > 0.0);
+        let Some(unread) = self.unread.as_ref().filter(|_| !is_read) else { return };
+        let (tokens, cost) = self.used();
+        unread.report("anthropic", MicroUsd::charge(cost), tokens as f32, "tokens");
+    }
+}
+
 #[async_trait]
 impl ChatCompleter for ClaudeChatCompleter {
     async fn get_response(
@@ -354,6 +487,17 @@ impl ChatCompleter for ClaudeChatCompleter {
         _task_configs: Vec<TaskConfig>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatCompletionResponse>> + Send>>> {
         let mut body = self.request_body(read_messages(messages)?);
+        // Plain words come as they are written. A structured reply is of use
+        // only once it is whole, and a web search can pause.
+        if self.output_schema.is_none() && self.web.is_none() {
+            body["stream"] = json!(true);
+            let response = self.post(&body).await?;
+            let status = response.status();
+            if !status.is_success() {
+                return Ok(Box::pin(stream::iter(responses(status.as_u16(), &Value::Null, false))));
+            }
+            return Ok(Box::pin(Reading::new(response.bytes_stream(), self.unread.clone()).into_stream()));
+        }
         let mut replies = Vec::new();
         for round in 1.. {
             let (status, reply) = match self.send(&body).await {
@@ -372,6 +516,10 @@ impl ChatCompleter for ClaudeChatCompleter {
     fn set_web_access(&mut self, web: WebAccess) -> Result<()> {
         self.web = Some(web);
         Ok(())
+    }
+
+    fn report_unread_to(&mut self, usage: UsageReporter) {
+        self.unread = Some(usage);
     }
 
     fn set_output_schema(&mut self, schema: Value) -> Result<()> {
@@ -454,6 +602,55 @@ mod tests {
 
         let unlisted = json!({"model":"claude-new","usage":{"input_tokens":1_000_000}});
         assert_eq!(usage(&unlisted).1, Decimal::from(10));
+    }
+
+    const STREAMED: &str = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":13,\"output_tokens\":1}}}\n\n",
+        "event: ping\ndata: {\"type\":\"ping\"}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hidden\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Caf\u{e9} \"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"at 7?\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":17}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+
+    fn reading(text: &str, size: usize, unread: Option<UsageReporter>) -> Reading<impl Stream<Item = reqwest::Result<Vec<u8>>> + Unpin + Send + use<>> {
+        Reading::new(stream::iter(text.as_bytes().chunks(size).map(|bytes| Ok(bytes.to_vec())).collect::<Vec<_>>()), unread)
+    }
+
+    #[tokio::test]
+    async fn words_come_as_they_are_written() {
+        for size in [1, 7, 10_000] {
+            let parts: Vec<_> = reading(STREAMED, size, None).into_stream().map(Result::unwrap).collect().await;
+            assert_eq!(parts.iter().map(|part| part.completion.as_str()).collect::<Vec<_>>(), ["Caf\u{e9} ", "at 7?", ""]);
+            assert_eq!(parts.iter().map(|part| part.estimated_cost).collect::<Vec<_>>(), [Decimal::ZERO, Decimal::ZERO, Decimal::new(98, 7)], "the cost comes once");
+            assert_eq!(parts[2].usage_quantity, 30.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_reply_costs_once() {
+        let half = &STREAMED[..STREAMED.find("data: {\"type\":\"message_delta").unwrap()];
+        let overloaded = format!("{half}event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"overloaded_error\"}}}}\n\n");
+        for text in [half, &overloaded, &STREAMED.replace("end_turn", "max_tokens"), &STREAMED.replace("end_turn", "refusal")] {
+            let parts: Vec<_> = reading(text, 64, None).into_stream().collect().await;
+            assert_eq!(parts.len(), 4);
+            assert!(parts[..2].iter().flatten().all(|part| part.estimated_cost.is_zero()));
+            assert!(parts[2].as_ref().unwrap().estimated_cost > Decimal::ZERO);
+            assert!(parts[3].is_err());
+        }
+
+        let (sender, reports) = async_channel::unbounded();
+        let usage = UsageReporter::new(sender, crate::usage::UsageBudget::default(), crate::usage::UsageSource::Owner { owner_id: flux::prelude::Id::new() });
+        // Talked over after the first words: ten letters are three tokens.
+        let mut stopped = Box::pin(reading(half, 10_000, Some(usage.clone())).into_stream());
+        assert!(stopped.next().await.is_some() && stopped.next().await.is_some());
+        drop(stopped);
+        assert_eq!(reports.try_recv().unwrap().quantity, 16.0);
+        // Read to its end, it isn't reported twice.
+        let whole: Vec<_> = reading(STREAMED, 64, Some(usage)).into_stream().collect().await;
+        assert_eq!(whole.len(), 3);
+        assert!(reports.try_recv().is_err());
     }
 
     #[test]
