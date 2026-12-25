@@ -114,27 +114,31 @@ const TAIL: Duration = Duration::from_millis(1_000);
 /// About how long the last token lasts, as only its beginning is known.
 const LAST_TOKEN: f64 = 0.25;
 
-/// From one pause to the next.
+/// As long as sound keeps coming, over short pauses, too.
 struct Segment {
     input: OnlineStream,
     /// Where it begins, in all that was sent.
     start: u64,
     samples: u64,
+    /// How many of them were in what is already final.
+    counted: u64,
     /// What was last told.
     told: String,
 }
 
 /// Decode what is there. On its own thread, as it takes some tens of milliseconds.
-async fn decode(recognizer: &Arc<OnlineRecognizer>, segment: Segment, sample_rate: u32, ends: bool) -> Result<(Segment, Option<RecognizerResult>, bool)> {
+async fn decode(recognizer: &Arc<OnlineRecognizer>, segment: Segment, sample_rate: u32, over: bool) -> Result<(Segment, Option<RecognizerResult>, bool)> {
     let recognizer = recognizer.clone();
     Ok(tokio::task::spawn_blocking(move || {
-        if ends {
+        if over {
             segment.input.accept_waveform(sample_rate as i32, &vec![0.0; (TAIL.as_secs_f64() * sample_rate as f64) as usize]);
             segment.input.input_finished();
         }
         while recognizer.is_ready(&segment.input) { recognizer.decode(&segment.input); }
         let result = recognizer.get_result(&segment.input);
-        let ends = ends || recognizer.is_endpoint(&segment.input);
+        let ends = over || recognizer.is_endpoint(&segment.input);
+        // It goes on with what it heard last, as the next word may have begun.
+        if ends && !over { recognizer.reset(&segment.input); }
         (segment, result, ends)
     }).await?)
 }
@@ -165,11 +169,11 @@ impl Transcriber for SherpaTranscriber {
                     received = tokio::time::timeout(wait, stream.recv()) => received,
                 };
                 let mut closed = false;
-                let ends = match received {
+                let over = match received {
                     Ok(Ok(chunk)) => {
                         let samples = pcm16_to_f32(&chunk);
                         if samples.is_empty() { continue; }
-                        let segment = segment.get_or_insert_with(|| Segment { input: recognizer.create_stream(), start: clock.unwrap_or(0), samples: 0, told: String::new() });
+                        let segment = segment.get_or_insert_with(|| Segment { input: recognizer.create_stream(), start: clock.unwrap_or(0), samples: 0, counted: 0, told: String::new() });
                         segment.input.accept_waveform(sample_rate as i32, &samples);
                         segment.samples += samples.len() as u64;
                         if let Some(clock) = &mut clock { *clock += samples.len() as u64; }
@@ -185,16 +189,20 @@ impl Transcriber for SherpaTranscriber {
                     Err(_) => true,
                 };
                 let Some(current) = segment.take() else { if closed { break } else { continue } };
-                let (mut current, result, ends) = match decode(&recognizer, current, sample_rate, ends).await {
+                let (mut current, result, ends) = match decode(&recognizer, current, sample_rate, over).await {
                     Ok(decoded) => decoded,
                     Err(error) => { let _ = output.unbounded_send(Err(error)); break; }
                 };
                 let text = result.as_ref().map(|result| result.text.trim().to_string()).unwrap_or_default();
                 if !text.is_empty() && (ends || text != current.told) {
+                    // Counted from the last final words.
+                    let from = result.as_ref().and_then(|result| result.start_time).unwrap_or(0.0) as f64;
                     let times = result.and_then(|result| result.timestamps).unwrap_or_default();
                     let long = current.samples as f64 / sample_rate as f64;
-                    let start = times.first().map_or(0.0, |&at| at as f64).min(long);
-                    let end = times.last().map_or(long, |&at| at as f64 + LAST_TOKEN).min(long);
+                    let start = times.first().map_or(from, |&at| from + at as f64).min(long);
+                    let end = times.last().map_or(long, |&at| from + at as f64 + LAST_TOKEN).min(long);
+                    let new = (current.samples - current.counted) as f32 / sample_rate as f32;
+                    if ends { current.counted = current.samples; }
                     let heard = TranscriptionResponse {
                         stream_start_sample: clock.map(|_| current.start),
                         transcript: text.clone(),
@@ -202,7 +210,7 @@ impl Transcriber for SherpaTranscriber {
                         end_seconds: Some(end.max(start)),
                         is_final: ends,
                         speech_final: ends,
-                        usage_quantity: if ends { long as f32 } else { 0.0 },
+                        usage_quantity: if ends { new } else { 0.0 },
                         usage_unit: "seconds".into(),
                         ..Default::default()
                     };
@@ -210,8 +218,9 @@ impl Transcriber for SherpaTranscriber {
                     current.told = text;
                 }
                 if closed { break; }
+                if ends { current.told.clear(); }
                 // The next words begin afresh, with the next sound.
-                if !ends { segment = Some(current); }
+                if !over { segment = Some(current); }
             }
         });
 
