@@ -132,7 +132,8 @@ impl Room {
     pub fn hear(&mut self, mut line: Line, now: Instant) {
         if !self.sources.contains_key(&line.source) { return; }
         line.text = self.without_agents(&line);
-        if !words(&line.text).is_empty() { self.waiting.push((line, now)); }
+        // Laughter isn't something said, however it was written down.
+        if words(&line.text).iter().any(|(_, word)| !is_laughter(word)) { self.waiting.push((line, now)); }
     }
 
     /// When to call [`turns`](Self::turns) next, if no line comes before.
@@ -305,6 +306,12 @@ fn words(text: &str) -> Vec<(String, String)> {
     }).collect()
 }
 
+/// "ha", "haha", "heheh" and the like, but not "he", "hi" or "oh".
+pub(super) fn is_laughter(word: &str) -> bool {
+    word == "ha" || word.starts_with('h') && word.len() > 2 && word.bytes().skip(1).step_by(2).all(|letter| letter == word.as_bytes()[1])
+        && b"aeio".contains(&word.as_bytes()[1]) && word.bytes().step_by(2).all(|letter| letter == b'h')
+}
+
 /// Whether `part` is in `whole`, without anything between.
 fn runs(part: &[&str], whole: &[&str]) -> bool { !part.is_empty() && whole.windows(part.len()).any(|words| words == part) }
 
@@ -323,7 +330,7 @@ fn common(a: &[&str], b: &[&str]) -> usize {
 }
 
 /// How much of `part` is in `whole`, from 0 to 1.
-fn part_of(part: &str, whole: &str) -> f32 {
+pub(super) fn part_of(part: &str, whole: &str) -> f32 {
     let (part, whole) = (words(part), words(whole));
     let plain = |words: &[(String, String)]| words.iter().map(|(_, word)| word.clone()).collect::<Vec<_>>();
     let (part, whole) = (plain(&part), plain(&whole));

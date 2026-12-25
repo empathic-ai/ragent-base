@@ -5,7 +5,7 @@
 //!
 //! A word is a pair of tones and a voice is a third one, so nothing has to be
 //! recorded, downloaded or paid for.
-use super::*;
+use super::{*, room::{is_laughter, part_of}};
 use delune::{AudioFormat, SpeechGate, TimedChunk, Timeline};
 use std::{collections::HashMap, f64::consts::TAU, time::{Duration, Instant}};
 
@@ -14,7 +14,7 @@ const CHUNK: usize = SAMPLE_RATE as usize / 50;
 const FORMAT: AudioFormat = AudioFormat { sample_rate: SAMPLE_RATE, channels: 1, bit_depth: 16 };
 const LOW: [f64; 8] = [400., 500., 600., 700., 800., 900., 1000., 1100.];
 const HIGH: [f64; 8] = [1300., 1400., 1500., 1600., 1700., 1800., 1900., 2000.];
-const VOICES: [f64; 4] = [2300., 2400., 2500., 2600.];
+const VOICES: [f64; 5] = [2300., 2400., 2500., 2600., 2700.];
 const WORD: f64 = 0.2;
 const PAUSE: f64 = 0.04;
 /// Sound needs this long for a metre.
@@ -270,6 +270,55 @@ fn an_agent_does_not_hear_itself() {
     script.push(Phrase { voice: 0, start: 14.0, text: "a nice recipe that is what we need" });
     let phones = vec![phone("ana's", (0.4, 0.2), Some("ana")), phone("ben's", (2.7, 0.3), Some("ben"))];
     check(&Scene { voices: vec![ANA, BEN, TV], phones, script, known: false, echo: 0.2 });
+}
+
+/// Nobody holds the floor: four open phones around a TV that speaks for the
+/// host, two who answer at once, laughter, and some who talk among themselves.
+#[test]
+fn a_party_is_an_open_conversation() {
+    let voices = vec![
+        Voice { name: "ana", at: (0.0, 0.0) }, Voice { name: "ben", at: (2.5, 0.0) },
+        Voice { name: "cleo", at: (0.0, 2.5) }, Voice { name: "dan", at: (2.5, 2.5) },
+        Voice { name: AGENT, at: (1.2, -2.0) },
+    ];
+    let phones = vec![
+        phone("ana's", (0.3, 0.1), Some("ana")), phone("ben's", (2.7, 0.2), Some("ben")),
+        phone("cleo's", (0.2, 2.7), Some("cleo")), phone("dan's", (2.8, 2.4), Some("dan")),
+    ];
+    let script = vec![
+        Phrase { voice: 4, start: 1.0, text: "what would a very tired dragon order for breakfast" },
+        // Two at once, right after it.
+        Phrase { voice: 0, start: 3.6, text: "burnt toast with extra smoke" },
+        Phrase { voice: 3, start: 3.9, text: "seven coffees and one sheep" },
+        Phrase { voice: 1, start: 5.6, text: "haha haha haha" },
+        Phrase { voice: 2, start: 5.8, text: "haha haha" },
+        // Among themselves, while the host says nothing.
+        Phrase { voice: 1, start: 7.5, text: "did you bring those chips" },
+        Phrase { voice: 2, start: 9.2, text: "yes they are in my bag" },
+        // Over the host.
+        Phrase { voice: 4, start: 11.5, text: "next question who here has ever seen snow fall" },
+        Phrase { voice: 0, start: 12.2, text: "wait let me think" },
+    ];
+    let scene = Scene { voices, phones, script, known: false, echo: 0.1 };
+    let turns = play(&scene).turns;
+    let told: Vec<String> = turns.iter().map(|turn| format!("{}: {}", turn.source, turn.text)).collect();
+    let mut heard: Vec<&str> = turns.iter().flat_map(|turn| turn.text.split(' ')).collect();
+    let people: Vec<&Phrase> = scene.script.iter().filter(|phrase| scene.voices[phrase.voice].name != AGENT && !phrase.text.starts_with("haha")).collect();
+    let mut said: Vec<&str> = people.iter().flat_map(|phrase| phrase.text.split(' ')).collect();
+    heard.sort_unstable();
+    said.sort_unstable();
+    assert_eq!(heard, said, "every word once, none of the TV's and no laughter: {told:#?}");
+    for phrase in people {
+        // From the phone of the one who said it, so it has the right name.
+        let own = format!("{}'s", scene.voices[phrase.voice].name);
+        assert!(turns.iter().any(|turn| *turn.source == *own && part_of(phrase.text, &turn.text) >= 0.6), "{}: {told:#?}", phrase.text);
+    }
+}
+
+#[test]
+fn laughter_is_not_words() {
+    for word in ["ha", "haha", "hahaha", "heh", "hihi"] { assert!(is_laughter(word), "{word}"); }
+    for word in ["he", "hi", "oh", "hat", "hah a", "hehy", "ho", "h", ""] { assert!(!is_laughter(word), "{word}"); }
 }
 
 fn line(source: &str, base: Instant, from: u64, to: u64, text: &str, clear: f32) -> Line {
